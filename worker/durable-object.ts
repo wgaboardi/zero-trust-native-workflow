@@ -1,11 +1,32 @@
 import { DurableObject } from "cloudflare:workers";
 
+type StoredReportedField = {
+	status: "unknown" | "reported" | "unconfirmed";
+	value?: string;
+};
+
+type StoredGapEntry = {
+	fact: string;
+	label: string;
+	status: "unknown" | "unconfirmed";
+	value: string | null;
+};
+
 type StoredDraft = {
 	suppliedFacts: {
 		orgName: string | null;
 		teamSize: number | null;
 		apps: string[] | null;
 		riskTolerance: "low" | "medium" | "high" | null;
+		/** Absent on drafts generated before the shared-context increment. */
+		shared?: Record<string, StoredReportedField>;
+	};
+	/** Absent on drafts generated before the shared-context increment. */
+	gapAssessment?: {
+		unknown: StoredGapEntry[];
+		unconfirmed: StoredGapEntry[];
+		reported: Array<{ fact: string; label: string; value: string }>;
+		requiredIds: string[];
 	};
 	appStatus: Array<{
 		app: string;
@@ -28,7 +49,13 @@ type StoredDraft = {
 		risks: string[];
 		acceptanceCriteria: string[];
 	}>;
-	gaps: Array<{ fact: string; label: string; note: string }>;
+	gaps: Array<{
+		fact: string;
+		label: string;
+		status?: "unknown" | "unconfirmed";
+		value?: string | null;
+		note: string;
+	}>;
 	deferred: Array<{
 		app: string;
 		scope: "production_expansion";
