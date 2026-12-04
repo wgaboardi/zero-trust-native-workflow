@@ -20,6 +20,7 @@ const initialState: WorkflowState = {
 	),
 	workflowStatus: "idle",
 	wsConnected: false,
+	draft: null,
 };
 
 function workflowReducer(state: WorkflowState, action: Action): WorkflowState {
@@ -36,6 +37,7 @@ function workflowReducer(state: WorkflowState, action: Action): WorkflowState {
 				currentStep: action.payload.currentStep,
 				stepStatuses: action.payload.stepStatuses,
 				workflowStatus: action.payload.workflowStatus,
+				draft: action.payload.draft ?? null,
 			};
 
 		case "RESET":
