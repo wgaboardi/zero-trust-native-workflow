@@ -18,6 +18,31 @@ export interface StepDefinition {
 	lineRange: [number, number];
 }
 
+/**
+ * Tri-state for every shared-context input. There is no fourth state and no
+ * default. None of the three establishes verified readiness.
+ */
+export type ReportedField<T> =
+	| { status: "unknown" }
+	| { status: "reported"; value: T }
+	| { status: "unconfirmed"; value: T };
+
+export type CoverageLevel = "none" | "partial" | "all" | "varies";
+export type Availability = "available" | "planned" | "not_available";
+
+export interface SharedPilotContext {
+	objective: ReportedField<string>;
+	scope: ReportedField<string>;
+	identityProvider: ReportedField<string>;
+	mfaCoverage: ReportedField<CoverageLevel>;
+	deviceComplianceCoverage: ReportedField<CoverageLevel>;
+	isolatedTestEnvironment: ReportedField<Availability>;
+	syntheticIdentitiesAndData: ReportedField<Availability>;
+	proposedTimeline: ReportedField<string>;
+	successCriteria: ReportedField<string>;
+	constraints: ReportedField<string>;
+}
+
 export interface DraftPhase {
 	title: string;
 	goal: string;
@@ -28,10 +53,13 @@ export interface DraftPhase {
 }
 
 export interface DraftGap {
-	/** Canonical identifier emitted by the model. */
+	/** Canonical identifier from the workflow catalogue. */
 	fact: string;
 	/** Readable label injected by the workflow, never by the model. */
 	label: string;
+	status: "unknown" | "unconfirmed";
+	/** Present only when the fact was reported but flagged unconfirmed. */
+	value: string | null;
 	note: string;
 }
 
@@ -55,15 +83,39 @@ export interface DraftDecision {
 	outcome: string;
 }
 
+export interface GapEntry {
+	fact: string;
+	label: string;
+	status: "unknown" | "unconfirmed";
+	value: string | null;
+}
+
+export interface ReportedFact {
+	fact: string;
+	label: string;
+	value: string;
+}
+
+export interface GapAssessment {
+	unknown: GapEntry[];
+	unconfirmed: GapEntry[];
+	reported: ReportedFact[];
+	requiredIds: string[];
+}
+
 export interface SuppliedFacts {
 	orgName: string | null;
 	teamSize: number | null;
 	apps: string[] | null;
 	riskTolerance: "low" | "medium" | "high" | null;
+	/** Absent on drafts generated before the shared-context increment. */
+	shared?: SharedPilotContext;
 }
 
 export interface WorkflowDraft {
 	suppliedFacts: SuppliedFacts;
+	/** Absent on drafts generated before the shared-context increment. */
+	gapAssessment?: GapAssessment;
 	appStatus: DraftAppStatus[];
 	decisions: DraftDecision[];
 	constraints: string[];
