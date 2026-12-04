@@ -15,6 +15,13 @@
 		"enabled": true
 	},
 	/**
+	 * Workers AI
+	 * https://developers.cloudflare.com/workers-ai/
+	 */
+	"ai": {
+		"binding": "AI"
+	},
+	/**
 	 * Workflows
 	 * Define Workflows to orchestrate multi-step processes
 	 * https://developers.cloudflare.com/workflows/
