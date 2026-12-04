@@ -5,6 +5,8 @@ import { BackgroundDots } from "./components/BackgroundDots";
 import { useWorkflowWebSocket } from "./hooks/useWorkflowWebSocket";
 import { WORKFLOW_STEPS } from "./types";
 
+const INSTANCE_STORAGE_KEY = "workflow-instance-id";
+
 const inputClassName =
 	"w-full rounded-lg bg-white/70 dark:bg-neutral-900/70 ring-1 ring-black/5 dark:ring-white/10 px-3 py-2 text-sm text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 focus:outline-none focus:ring-2 focus:ring-blue-400/40";
 
@@ -12,7 +14,15 @@ const labelClassName =
 	"flex flex-col gap-1 text-xs font-medium text-neutral-600 dark:text-neutral-400";
 
 function App() {
-	const [instanceId, setInstanceId] = useState<string | null>(null);
+	// Restored after a refresh so the WebSocket can reconnect to the same
+	// instance and the Durable Object can replay progress and the draft.
+	const [instanceId, setInstanceId] = useState<string | null>(() => {
+		try {
+			return window.sessionStorage.getItem(INSTANCE_STORAGE_KEY);
+		} catch {
+			return null;
+		}
+	});
 	const [isStarting, setIsStarting] = useState(false);
 	const [orgName, setOrgName] = useState("");
 	const [teamSize, setTeamSize] = useState("");
@@ -20,6 +30,18 @@ function App() {
 	const [riskTolerance, setRiskTolerance] = useState("");
 	const [formError, setFormError] = useState<string | null>(null);
 	const workflowState = useWorkflowWebSocket(instanceId);
+
+	useEffect(() => {
+		try {
+			if (instanceId) {
+				window.sessionStorage.setItem(INSTANCE_STORAGE_KEY, instanceId);
+			} else {
+				window.sessionStorage.removeItem(INSTANCE_STORAGE_KEY);
+			}
+		} catch {
+			// Storage unavailable; the page still works for this load.
+		}
+	}, [instanceId]);
 
 	useEffect(() => {
 		if (workflowState.workflowStatus === "completed") {
@@ -242,6 +264,7 @@ function App() {
 						workflowStatus={workflowState.workflowStatus}
 						onStartWorkflow={handleStartWorkflow}
 						isStarting={isStarting}
+						draft={workflowState.draft}
 					/>
 				</div>
 			</main>
