@@ -7,11 +7,14 @@ export { WorkflowStatusDO } from "./durable-object";
  * Every field is optional: blank inputs are omitted by the client, and an
  * empty body is still a valid request that starts a workflow with no context.
  */
+type SharedFieldInput = { value: string; unconfirmed: boolean };
+
 type PlanningContext = {
 	orgName?: string;
 	teamSize?: number;
 	apps?: string[];
 	riskTolerance?: "low" | "medium" | "high";
+	shared?: Record<string, SharedFieldInput>;
 };
 
 type ParseFailure = {
@@ -33,6 +36,24 @@ const MAX_APP_NAME_LENGTH = 120;
 const MAX_APPS = 50;
 const RISK_LEVELS = ["low", "medium", "high"] as const;
 
+const MAX_SHARED_SHORT_LENGTH = 120;
+const MAX_SHARED_TEXT_LENGTH = 600;
+
+const SHARED_SHORT_FIELDS = ["identityProvider", "proposedTimeline"] as const;
+const SHARED_TEXT_FIELDS = [
+	"objective",
+	"scope",
+	"successCriteria",
+	"constraints",
+] as const;
+
+const SHARED_ENUM_FIELDS: Record<string, readonly string[]> = {
+	mfaCoverage: ["none", "partial", "all", "varies"],
+	deviceComplianceCoverage: ["none", "partial", "all", "varies"],
+	isolatedTestEnvironment: ["available", "planned", "not_available"],
+	syntheticIdentitiesAndData: ["available", "planned", "not_available"],
+};
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
 	typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -42,6 +63,131 @@ const fail = (
 	reason: string,
 	field?: string,
 ): ParseFailure => ({ ok: false, status, error, reason, field });
+
+/**
+ * Validates the shared pilot context. A blank value is treated as not supplied
+ * rather than as an error, matching the client's omit-blank behaviour.
+ */
+const readSharedContext = (
+	raw: unknown,
+): { ok: true; shared: Record<string, SharedFieldInput> } | ParseFailure => {
+	if (raw === undefined || raw === null) {
+		return { ok: true, shared: {} };
+	}
+	if (!isRecord(raw)) {
+		return fail(400, "invalid_field", "shared must be an object", "shared");
+	}
+
+	const shared: Record<string, SharedFieldInput> = {};
+
+	const readEntry = (
+		key: string,
+	): { ok: true; entry: SharedFieldInput | null } | ParseFailure => {
+		const rawEntry = raw[key];
+		if (rawEntry === undefined || rawEntry === null) {
+			return { ok: true, entry: null };
+		}
+		if (!isRecord(rawEntry)) {
+			return fail(
+				400,
+				"invalid_field",
+				`shared.${key} must be an object with a value`,
+				`shared.${key}`,
+			);
+		}
+		if (
+			rawEntry.unconfirmed !== undefined &&
+			typeof rawEntry.unconfirmed !== "boolean"
+		) {
+			return fail(
+				400,
+				"invalid_field",
+				`shared.${key}.unconfirmed must be a boolean`,
+				`shared.${key}.unconfirmed`,
+			);
+		}
+		const rawValue = rawEntry.value;
+		if (rawValue === undefined || rawValue === null) {
+			return { ok: true, entry: null };
+		}
+		if (typeof rawValue !== "string") {
+			return fail(
+				400,
+				"invalid_field",
+				`shared.${key}.value must be a string`,
+				`shared.${key}.value`,
+			);
+		}
+		const value = rawValue.trim();
+		if (value.length === 0) {
+			return { ok: true, entry: null };
+		}
+		return {
+			ok: true,
+			entry: { value, unconfirmed: rawEntry.unconfirmed === true },
+		};
+	};
+
+	for (const key of SHARED_SHORT_FIELDS) {
+		const result = readEntry(key);
+		if (!result.ok) {
+			return result;
+		}
+		if (result.entry === null) {
+			continue;
+		}
+		if (result.entry.value.length > MAX_SHARED_SHORT_LENGTH) {
+			return fail(
+				400,
+				"invalid_field",
+				`shared.${key} must be ${MAX_SHARED_SHORT_LENGTH} characters or fewer`,
+				`shared.${key}`,
+			);
+		}
+		shared[key] = result.entry;
+	}
+
+	for (const key of SHARED_TEXT_FIELDS) {
+		const result = readEntry(key);
+		if (!result.ok) {
+			return result;
+		}
+		if (result.entry === null) {
+			continue;
+		}
+		if (result.entry.value.length > MAX_SHARED_TEXT_LENGTH) {
+			return fail(
+				400,
+				"invalid_field",
+				`shared.${key} must be ${MAX_SHARED_TEXT_LENGTH} characters or fewer`,
+				`shared.${key}`,
+			);
+		}
+		shared[key] = result.entry;
+	}
+
+	for (const [key, allowed] of Object.entries(SHARED_ENUM_FIELDS)) {
+		const result = readEntry(key);
+		if (!result.ok) {
+			return result;
+		}
+		if (result.entry === null) {
+			continue;
+		}
+		const value = result.entry.value.toLowerCase();
+		if (!allowed.includes(value)) {
+			return fail(
+				400,
+				"invalid_field",
+				`shared.${key} must be one of ${allowed.join(", ")}`,
+				`shared.${key}`,
+			);
+		}
+		shared[key] = { value, unconfirmed: result.entry.unconfirmed };
+	}
+
+	return { ok: true, shared };
+};
 
 /**
  * Reads and validates the request body.
@@ -151,6 +297,7 @@ const readPlanningContext = async (
 			);
 		}
 		const names: string[] = [];
+		const seen = new Set<string>();
 		for (const entry of apps) {
 			if (typeof entry !== "string") {
 				return fail(
@@ -177,6 +324,18 @@ const readPlanningContext = async (
 					"apps",
 				);
 			}
+			// Duplicate names are rejected rather than silently collapsed, so the
+			// user can see which entry to fix.
+			const key = name.toLowerCase();
+			if (seen.has(key)) {
+				return fail(
+					400,
+					"invalid_field",
+					`apps contains a duplicate name: ${name}`,
+					"apps",
+				);
+			}
+			seen.add(key);
 			names.push(name);
 		}
 		context.apps = names;
@@ -202,6 +361,14 @@ const readPlanningContext = async (
 			);
 		}
 		context.riskTolerance = value as (typeof RISK_LEVELS)[number];
+	}
+
+	const sharedResult = readSharedContext(body.shared);
+	if (!sharedResult.ok) {
+		return sharedResult;
+	}
+	if (Object.keys(sharedResult.shared).length > 0) {
+		context.shared = sharedResult.shared;
 	}
 
 	return { ok: true, context };
@@ -294,6 +461,7 @@ export default {
 				const body = (await request.json()) as {
 					approved: boolean;
 					comment?: string;
+					draftId?: string;
 				};
 				const instance = await env.MY_WORKFLOW.get(instanceId);
 
