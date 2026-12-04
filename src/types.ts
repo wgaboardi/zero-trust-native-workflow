@@ -20,7 +20,11 @@ export interface StepDefinition {
 
 export interface DraftPhase {
 	title: string;
-	detail: string;
+	goal: string;
+	activities: string[];
+	dependencies: string[];
+	risks: string[];
+	acceptanceCriteria: string[];
 }
 
 export interface DraftGap {
@@ -31,10 +35,42 @@ export interface DraftGap {
 	note: string;
 }
 
+/** Deferral is scoped to production expansion only. */
+export interface DraftDeferral {
+	app: string;
+	scope: "production_expansion";
+	reason: string;
+}
+
+export interface DraftAppStatus {
+	app: string;
+	productionExpansion: "unresolved" | "deferred";
+	basis: string;
+}
+
+export interface DraftDecision {
+	rule: string;
+	applies: boolean;
+	basis: string;
+	outcome: string;
+}
+
+export interface SuppliedFacts {
+	orgName: string | null;
+	teamSize: number | null;
+	apps: string[] | null;
+	riskTolerance: "low" | "medium" | "high" | null;
+}
+
 export interface WorkflowDraft {
+	suppliedFacts: SuppliedFacts;
+	appStatus: DraftAppStatus[];
+	decisions: DraftDecision[];
+	constraints: string[];
 	summary: string;
 	phases: DraftPhase[];
 	gaps: DraftGap[];
+	deferred: DraftDeferral[];
 	draftId: string;
 	model: string;
 	scope: "demo-only";
