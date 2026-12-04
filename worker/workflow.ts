@@ -683,18 +683,57 @@ const readDraftOutput = (response: unknown): unknown => {
 	return rawOutput;
 };
 
+type DraftParseFailure = {
+	ok: false;
+	path: string;
+	rule: string;
+};
+
+type DraftParseResult = { ok: true; body: DraftBody } | DraftParseFailure;
+
+/**
+ * Bounded diagnostic. Reports the field path and the rule that failed, plus
+ * counts and lengths where relevant. Never includes field contents, the prompt,
+ * the user context, or the raw model response.
+ */
+const draftFailure = (path: string, rule: string): DraftParseFailure => ({
+	ok: false,
+	path,
+	rule,
+});
+
+const describeType = (value: unknown): string => {
+	if (value === null) {
+		return "null";
+	}
+	if (Array.isArray(value)) {
+		return "array";
+	}
+	return typeof value;
+};
+
 const readBoundedString = (
 	value: unknown,
 	maxLength: number,
-): string | null => {
+	path: string,
+): { ok: true; value: string } | DraftParseFailure => {
+	if (value === undefined) {
+		return draftFailure(path, "missing");
+	}
 	if (typeof value !== "string") {
-		return null;
+		return draftFailure(path, `expected string, received ${describeType(value)}`);
 	}
 	const trimmed = value.trim();
-	if (trimmed.length === 0 || trimmed.length > maxLength) {
-		return null;
+	if (trimmed.length === 0) {
+		return draftFailure(path, "must not be empty");
 	}
-	return trimmed;
+	if (trimmed.length > maxLength) {
+		return draftFailure(
+			path,
+			`exceeds ${maxLength} characters (actual ${trimmed.length})`,
+		);
+	}
+	return { ok: true, value: trimmed };
 };
 
 const readBoundedList = (
@@ -702,22 +741,29 @@ const readBoundedList = (
 	minItems: number,
 	maxItems: number,
 	maxLength: number,
-): string[] | null => {
+	path: string,
+): { ok: true; value: string[] } | DraftParseFailure => {
+	if (value === undefined) {
+		return draftFailure(path, "missing");
+	}
 	if (!Array.isArray(value)) {
-		return null;
+		return draftFailure(path, `expected array, received ${describeType(value)}`);
 	}
 	if (value.length < minItems || value.length > maxItems) {
-		return null;
+		return draftFailure(
+			path,
+			`expected ${minItems}-${maxItems} entries, received ${value.length}`,
+		);
 	}
 	const items: string[] = [];
-	for (const entry of value) {
-		const item = readBoundedString(entry, maxLength);
-		if (item === null) {
-			return null;
+	for (let index = 0; index < value.length; index += 1) {
+		const item = readBoundedString(value[index], maxLength, `${path}[${index}]`);
+		if (!item.ok) {
+			return item;
 		}
-		items.push(item);
+		items.push(item.value);
 	}
-	return items;
+	return { ok: true, value: items };
 };
 
 /**
@@ -729,130 +775,220 @@ const readBoundedList = (
  * to production expansion. Nothing here forbids a deferred application from
  * appearing in phase activities: assessment and remediation work on a deferred
  * application is legitimate.
+ *
+ * On failure it returns the field path and the rule that failed, never the
+ * value that failed it.
  */
 const parseDraftBody = (
 	raw: unknown,
 	suppliedApps: string[],
-): DraftBody | null => {
+): DraftParseResult => {
 	if (!isRecord(raw)) {
-		return null;
+		return draftFailure("$", `expected object, received ${describeType(raw)}`);
 	}
 
-	const summary = readBoundedString(raw.summary, DRAFT_MAX_SUMMARY_LENGTH);
-	if (summary === null) {
-		return null;
+	const summaryResult = readBoundedString(
+		raw.summary,
+		DRAFT_MAX_SUMMARY_LENGTH,
+		"summary",
+	);
+	if (!summaryResult.ok) {
+		return summaryResult;
 	}
 
+	if (raw.phases === undefined) {
+		return draftFailure("phases", "missing");
+	}
 	if (!Array.isArray(raw.phases)) {
-		return null;
+		return draftFailure(
+			"phases",
+			`expected array, received ${describeType(raw.phases)}`,
+		);
 	}
 	if (raw.phases.length !== DRAFT_PHASE_TITLES.length) {
-		return null;
+		return draftFailure(
+			"phases",
+			`expected ${DRAFT_PHASE_TITLES.length} entries, received ${raw.phases.length}`,
+		);
 	}
 
 	const phases: DraftPhase[] = [];
 	for (let index = 0; index < raw.phases.length; index += 1) {
 		const entry = raw.phases[index];
+		const phasePath = `phases[${index}]`;
 		if (!isRecord(entry)) {
-			return null;
+			return draftFailure(
+				phasePath,
+				`expected object, received ${describeType(entry)}`,
+			);
 		}
 
 		const expectedTitle = DRAFT_PHASE_TITLES[index];
-		const title = readBoundedString(entry.title, DRAFT_MAX_PHASE_TITLE_LENGTH);
-		if (title === null || title !== expectedTitle) {
-			return null;
+		const titleResult = readBoundedString(
+			entry.title,
+			DRAFT_MAX_PHASE_TITLE_LENGTH,
+			`${phasePath}.title`,
+		);
+		if (!titleResult.ok) {
+			return titleResult;
+		}
+		if (titleResult.value !== expectedTitle) {
+			return draftFailure(
+				`${phasePath}.title`,
+				`expected "${expectedTitle}" at this position`,
+			);
 		}
 
-		const goal = readBoundedString(entry.goal, DRAFT_MAX_GOAL_LENGTH);
-		if (goal === null) {
-			return null;
+		const goalResult = readBoundedString(
+			entry.goal,
+			DRAFT_MAX_GOAL_LENGTH,
+			`${phasePath}.goal`,
+		);
+		if (!goalResult.ok) {
+			return goalResult;
 		}
 
-		const activities = readBoundedList(
+		const activitiesResult = readBoundedList(
 			entry.activities,
 			2,
 			4,
 			DRAFT_MAX_ITEM_LENGTH,
+			`${phasePath}.activities`,
 		);
-		if (activities === null) {
-			return null;
+		if (!activitiesResult.ok) {
+			return activitiesResult;
 		}
 
-		const dependencies = readBoundedList(
+		const dependenciesResult = readBoundedList(
 			entry.dependencies,
 			1,
 			3,
 			DRAFT_MAX_ITEM_LENGTH,
+			`${phasePath}.dependencies`,
 		);
-		if (dependencies === null) {
-			return null;
+		if (!dependenciesResult.ok) {
+			return dependenciesResult;
 		}
 
-		const risks = readBoundedList(entry.risks, 1, 3, DRAFT_MAX_ITEM_LENGTH);
-		if (risks === null) {
-			return null;
+		const risksResult = readBoundedList(
+			entry.risks,
+			1,
+			3,
+			DRAFT_MAX_ITEM_LENGTH,
+			`${phasePath}.risks`,
+		);
+		if (!risksResult.ok) {
+			return risksResult;
 		}
 
-		const acceptanceCriteria = readBoundedList(
+		const criteriaResult = readBoundedList(
 			entry.acceptanceCriteria,
 			1,
 			3,
 			DRAFT_MAX_CRITERIA_LENGTH,
+			`${phasePath}.acceptanceCriteria`,
 		);
-		if (acceptanceCriteria === null) {
-			return null;
+		if (!criteriaResult.ok) {
+			return criteriaResult;
 		}
 
 		phases.push({
 			title: expectedTitle,
-			goal,
-			activities,
-			dependencies,
-			risks,
-			acceptanceCriteria,
+			goal: goalResult.value,
+			activities: activitiesResult.value,
+			dependencies: dependenciesResult.value,
+			risks: risksResult.value,
+			acceptanceCriteria: criteriaResult.value,
 		});
 	}
 
+	if (raw.gaps === undefined) {
+		return draftFailure("gaps", "missing");
+	}
 	if (!Array.isArray(raw.gaps)) {
-		return null;
+		return draftFailure(
+			"gaps",
+			`expected array, received ${describeType(raw.gaps)}`,
+		);
 	}
 
 	const gaps: DraftGap[] = [];
 	const seen = new Set<string>();
-	for (const entry of raw.gaps) {
+	for (let index = 0; index < raw.gaps.length; index += 1) {
+		const entry = raw.gaps[index];
+		const gapPath = `gaps[${index}]`;
 		if (!isRecord(entry)) {
-			return null;
+			return draftFailure(
+				gapPath,
+				`expected object, received ${describeType(entry)}`,
+			);
+		}
+
+		if (entry.fact === undefined) {
+			return draftFailure(`${gapPath}.fact`, "missing");
+		}
+		if (typeof entry.fact !== "string") {
+			return draftFailure(
+				`${gapPath}.fact`,
+				`expected string, received ${describeType(entry.fact)}`,
+			);
 		}
 		// Exact comparison against canonical ids. No case folding, so
 		// "mfa_coverage" and "MFA coverage" are not conflated.
-		const fact = typeof entry.fact === "string" ? entry.fact.trim() : "";
-		const note = typeof entry.note === "string" ? entry.note.trim() : "";
+		const fact = entry.fact.trim();
 		if (!UNESTABLISHED_FACT_IDS.includes(fact as UnestablishedFactId)) {
-			return null;
+			return draftFailure(
+				`${gapPath}.fact`,
+				"not a canonical unestablished fact id",
+			);
 		}
-		if (note.length === 0 || note.length > DRAFT_MAX_GAP_NOTE_LENGTH) {
-			return null;
+
+		const noteResult = readBoundedString(
+			entry.note,
+			DRAFT_MAX_GAP_NOTE_LENGTH,
+			`${gapPath}.note`,
+		);
+		if (!noteResult.ok) {
+			return noteResult;
 		}
+
 		if (seen.has(fact)) {
 			continue;
 		}
 		seen.add(fact);
 		const factId = fact as UnestablishedFactId;
-		gaps.push({ fact: factId, label: factLabel(factId), note });
+		gaps.push({
+			fact: factId,
+			label: factLabel(factId),
+			note: noteResult.value,
+		});
 	}
 
 	// Every unestablished fact must be named, or the draft is incomplete.
-	for (const factId of UNESTABLISHED_FACT_IDS) {
-		if (!seen.has(factId)) {
-			return null;
-		}
+	const missingFacts = UNESTABLISHED_FACT_IDS.filter(
+		(factId) => !seen.has(factId),
+	);
+	if (missingFacts.length > 0) {
+		const shown = missingFacts.slice(0, 3).join(", ");
+		const extra =
+			missingFacts.length > 3 ? ` (+${missingFacts.length - 3} more)` : "";
+		return draftFailure("gaps", `missing required ids: ${shown}${extra}`);
 	}
 
+	if (raw.deferred === undefined) {
+		return draftFailure("deferred", "missing");
+	}
 	if (!Array.isArray(raw.deferred)) {
-		return null;
+		return draftFailure(
+			"deferred",
+			`expected array, received ${describeType(raw.deferred)}`,
+		);
 	}
 	if (raw.deferred.length > DRAFT_MAX_DEFERRED) {
-		return null;
+		return draftFailure(
+			"deferred",
+			`expected ${DRAFT_MAX_DEFERRED} entries or fewer, received ${raw.deferred.length}`,
+		);
 	}
 
 	const suppliedLower = suppliedApps.map((app) => app.toLowerCase());
@@ -864,36 +1000,62 @@ const parseDraftBody = (
 	const deferredLower = new Set<string>();
 	const deferred: DraftDeferral[] = [];
 
-	for (const entry of raw.deferred) {
+	for (let index = 0; index < raw.deferred.length; index += 1) {
+		const entry = raw.deferred[index];
+		const deferralPath = `deferred[${index}]`;
 		if (!isRecord(entry)) {
-			return null;
-		}
-		const app = readBoundedString(entry.app, MAX_APP_NAME_LENGTH);
-		if (app === null) {
-			return null;
-		}
-		if (entry.scope !== "production_expansion") {
-			return null;
-		}
-		const reason = readBoundedString(
-			entry.reason,
-			DRAFT_MAX_DEFERRAL_REASON_LENGTH,
-		);
-		if (reason === null) {
-			return null;
+			return draftFailure(
+				deferralPath,
+				`expected object, received ${describeType(entry)}`,
+			);
 		}
 
-		const key = app.toLowerCase();
+		const appResult = readBoundedString(
+			entry.app,
+			MAX_APP_NAME_LENGTH,
+			`${deferralPath}.app`,
+		);
+		if (!appResult.ok) {
+			return appResult;
+		}
+
+		if (entry.scope === undefined) {
+			return draftFailure(`${deferralPath}.scope`, "missing");
+		}
+		if (entry.scope !== "production_expansion") {
+			return draftFailure(
+				`${deferralPath}.scope`,
+				'expected "production_expansion"',
+			);
+		}
+
+		const reasonResult = readBoundedString(
+			entry.reason,
+			DRAFT_MAX_DEFERRAL_REASON_LENGTH,
+			`${deferralPath}.reason`,
+		);
+		if (!reasonResult.ok) {
+			return reasonResult;
+		}
+
+		const key = appResult.value.toLowerCase();
 		// Eligibility is a workflow rule, not a model classification: only
 		// applications this workflow marks as deferred may appear here.
 		if (!eligibleDeferralLower.includes(key)) {
-			return null;
+			return draftFailure(
+				`${deferralPath}.app`,
+				"not an application this workflow defers",
+			);
 		}
 		if (deferredLower.has(key)) {
 			continue;
 		}
 		deferredLower.add(key);
-		deferred.push({ app, scope: "production_expansion", reason });
+		deferred.push({
+			app: appResult.value,
+			scope: "production_expansion",
+			reason: reasonResult.value,
+		});
 	}
 
 	// Legacy Reporting must be deferred from production expansion when supplied.
@@ -901,10 +1063,16 @@ const parseDraftBody = (
 		suppliedLower.includes(LEGACY_REPORTING_APP.toLowerCase()) &&
 		!deferredLower.has(LEGACY_REPORTING_APP.toLowerCase())
 	) {
-		return null;
+		return draftFailure(
+			"deferred",
+			"missing required entry for Legacy Reporting",
+		);
 	}
 
-	return { summary, phases, gaps, deferred };
+	return {
+		ok: true,
+		body: { summary: summaryResult.value, phases, gaps, deferred },
+	};
 };
 
 /**
@@ -1033,13 +1201,16 @@ export class MyWorkflow extends WorkflowEntrypoint<
 						);
 					}
 
-					const body = parseDraftBody(
+					const parsed = parseDraftBody(
 						readDraftOutput(response),
 						suppliedApps,
 					);
-					if (!body) {
-						throw new Error("draft generation returned an invalid structure");
+					if (!parsed.ok) {
+						throw new Error(
+							`draft generation failed validation at ${parsed.path}: ${parsed.rule}`,
+						);
 					}
+					const body = parsed.body;
 
 					const reviewable = {
 						suppliedFacts: {
