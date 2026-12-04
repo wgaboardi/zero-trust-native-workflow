@@ -14,7 +14,31 @@ export interface StepDefinition {
 	id: string;
 	name: string;
 	description: string;
+	/** Unused: CodeDisplay derives highlight ranges from the source text. */
 	lineRange: [number, number];
+}
+
+export interface DraftPhase {
+	title: string;
+	detail: string;
+}
+
+export interface DraftGap {
+	/** Canonical identifier emitted by the model. */
+	fact: string;
+	/** Readable label injected by the workflow, never by the model. */
+	label: string;
+	note: string;
+}
+
+export interface WorkflowDraft {
+	summary: string;
+	phases: DraftPhase[];
+	gaps: DraftGap[];
+	draftId: string;
+	model: string;
+	scope: "demo-only";
+	authorizesProductionChanges: false;
 }
 
 export interface WorkflowState {
@@ -23,6 +47,7 @@ export interface WorkflowState {
 	stepStatuses: Record<string, StepStatus>;
 	workflowStatus: WorkflowStatus;
 	wsConnected: boolean;
+	draft: WorkflowDraft | null;
 }
 
 export interface WorkflowUpdateMessage {
@@ -30,6 +55,8 @@ export interface WorkflowUpdateMessage {
 	currentStep: string | null;
 	stepStatuses: Record<string, StepStatus>;
 	workflowStatus: "running" | "completed" | "error";
+	draft?: WorkflowDraft | null;
+	draftId?: string | null;
 	timestamp: number;
 }
 
@@ -46,6 +73,18 @@ export const WORKFLOW_STEPS: StepDefinition[] = [
 		name: "wait 2 seconds",
 		description: "Add time-based delays",
 		lineRange: [9, 10],
+	},
+	{
+		id: "generate-draft",
+		name: "generate draft",
+		description: "Draft a pilot with Workers AI",
+		lineRange: [0, 0],
+	},
+	{
+		id: "publish-draft",
+		name: "publish draft",
+		description: "Persist the draft for review",
+		lineRange: [0, 0],
 	},
 	{
 		id: "wait-for-approval",
