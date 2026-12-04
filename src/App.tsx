@@ -13,6 +13,134 @@ const inputClassName =
 const labelClassName =
 	"flex flex-col gap-1 text-xs font-medium text-neutral-600 dark:text-neutral-400";
 
+type SharedFieldState = { value: string; unconfirmed: boolean };
+
+interface SharedTextField {
+	key: string;
+	label: string;
+	multiline: boolean;
+}
+
+interface SharedEnumField {
+	key: string;
+	label: string;
+	options: Array<{ value: string; label: string }>;
+}
+
+const SHARED_TEXT_FIELDS: SharedTextField[] = [
+	{ key: "objective", label: "Objective", multiline: true },
+	{ key: "scope", label: "Scope", multiline: true },
+	{ key: "identityProvider", label: "Identity provider", multiline: false },
+	{ key: "proposedTimeline", label: "Proposed timeline", multiline: false },
+	{ key: "successCriteria", label: "Success criteria", multiline: true },
+	{ key: "constraints", label: "Additional constraints", multiline: true },
+];
+
+const COVERAGE_OPTIONS = [
+	{ value: "", label: "Not specified" },
+	{ value: "none", label: "None" },
+	{ value: "partial", label: "Partial" },
+	{ value: "all", label: "All" },
+	{ value: "varies", label: "Varies by application" },
+];
+
+const AVAILABILITY_OPTIONS = [
+	{ value: "", label: "Not specified" },
+	{ value: "available", label: "Available" },
+	{ value: "planned", label: "Planned" },
+	{ value: "not_available", label: "Not available" },
+];
+
+const SHARED_ENUM_FIELDS: SharedEnumField[] = [
+	{
+		key: "mfaCoverage",
+		label: "MFA coverage",
+		options: COVERAGE_OPTIONS,
+	},
+	{
+		key: "deviceComplianceCoverage",
+		label: "Device compliance coverage",
+		options: COVERAGE_OPTIONS,
+	},
+	{
+		key: "isolatedTestEnvironment",
+		label: "Isolated test environment",
+		options: AVAILABILITY_OPTIONS,
+	},
+	{
+		key: "syntheticIdentitiesAndData",
+		label: "Synthetic identities and data",
+		options: AVAILABILITY_OPTIONS,
+	},
+];
+
+interface SharedFieldProps {
+	label: string;
+	state: SharedFieldState;
+	onValueChange: (value: string) => void;
+	onUnconfirmedChange: (unconfirmed: boolean) => void;
+	options?: Array<{ value: string; label: string }>;
+	multiline?: boolean;
+}
+
+function SharedField({
+	label,
+	state,
+	onValueChange,
+	onUnconfirmedChange,
+	options,
+	multiline,
+}: SharedFieldProps) {
+	return (
+		<div className="flex flex-col gap-1">
+			<label className={labelClassName}>
+				{label}
+				{options ? (
+					<select
+						value={state.value}
+						onChange={(event) => onValueChange(event.target.value)}
+						className={inputClassName}
+					>
+						{options.map((option) => (
+							<option key={option.value} value={option.value}>
+								{option.label}
+							</option>
+						))}
+					</select>
+				) : multiline ? (
+					<textarea
+						rows={2}
+						value={state.value}
+						onChange={(event) => onValueChange(event.target.value)}
+						placeholder="Optional"
+						className={inputClassName}
+					/>
+				) : (
+					<input
+						type="text"
+						value={state.value}
+						onChange={(event) => onValueChange(event.target.value)}
+						placeholder="Optional"
+						className={inputClassName}
+					/>
+				)}
+			</label>
+
+			{state.value.trim() !== "" ? (
+				<label className="flex items-center gap-1.5 text-[11px] text-neutral-500 dark:text-neutral-400">
+					<input
+						type="checkbox"
+						checked={state.unconfirmed}
+						onChange={(event) => onUnconfirmedChange(event.target.checked)}
+						className="h-3 w-3 rounded border-neutral-300 dark:border-neutral-600"
+					/>
+					Unconfirmed
+				</label>
+			) : null}
+		</div>
+	);
+}
+
 function App() {
 	// Restored after a refresh so the WebSocket can reconnect to the same
 	// instance and the Durable Object can replay progress and the draft.
@@ -28,6 +156,7 @@ function App() {
 	const [teamSize, setTeamSize] = useState("");
 	const [apps, setApps] = useState("");
 	const [riskTolerance, setRiskTolerance] = useState("");
+	const [shared, setShared] = useState<Record<string, SharedFieldState>>({});
 	const [formError, setFormError] = useState<string | null>(null);
 	const workflowState = useWorkflowWebSocket(instanceId);
 
@@ -61,6 +190,13 @@ function App() {
 		}
 	}, [workflowState.workflowStatus, workflowState.currentStep]);
 
+	const readSharedField = (key: string): SharedFieldState =>
+		shared[key] ?? { value: "", unconfirmed: false };
+
+	const updateSharedField = (key: string, next: SharedFieldState) => {
+		setShared((current) => ({ ...current, [key]: next }));
+	};
+
 	const handleStartWorkflow = async () => {
 		setIsStarting(true);
 		setFormError(null);
@@ -70,6 +206,7 @@ function App() {
 			teamSize?: number;
 			apps?: string[];
 			riskTolerance?: "low" | "medium" | "high";
+			shared?: Record<string, { value: string; unconfirmed: boolean }>;
 		} = {};
 
 		const trimmedOrgName = orgName.trim();
@@ -98,6 +235,23 @@ function App() {
 
 		if (riskTolerance !== "") {
 			body.riskTolerance = riskTolerance as "low" | "medium" | "high";
+		}
+
+		// Blank shared fields are omitted, so the workflow sees them as unknown
+		// rather than as empty strings.
+		const sharedPayload: Record<
+			string,
+			{ value: string; unconfirmed: boolean }
+		> = {};
+		for (const [key, entry] of Object.entries(shared)) {
+			const value = entry.value.trim();
+			if (value === "") {
+				continue;
+			}
+			sharedPayload[key] = { value, unconfirmed: entry.unconfirmed };
+		}
+		if (Object.keys(sharedPayload).length > 0) {
+			body.shared = sharedPayload;
 		}
 
 		try {
@@ -239,6 +393,68 @@ function App() {
 							{formError}
 						</p>
 					) : null}
+				</div>
+			</section>
+
+			{/* Shared pilot context - optional, tri-state per field */}
+			<section className="px-6 pb-4 relative z-10">
+				<div className="mx-auto max-w-3xl backdrop-blur-xl bg-white/60 dark:bg-neutral-900/60 ring-1 ring-black/5 dark:ring-white/10 rounded-xl p-4 flex flex-col gap-3">
+					<div className="flex flex-col gap-0.5">
+						<h2 className="text-sm font-medium text-neutral-900 dark:text-neutral-100">
+							Shared pilot context
+						</h2>
+						<p className="text-xs text-neutral-500 dark:text-neutral-400">
+							Optional. A blank field is unknown. A filled field is
+							user-reported and unverified. Tick Unconfirmed when a value is
+							reported but not yet confirmed.
+						</p>
+					</div>
+
+					<div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+						{SHARED_TEXT_FIELDS.map((field) => (
+							<SharedField
+								key={field.key}
+								label={field.label}
+								state={readSharedField(field.key)}
+								multiline={field.multiline}
+								onValueChange={(value) =>
+									updateSharedField(field.key, {
+										...readSharedField(field.key),
+										value,
+									})
+								}
+								onUnconfirmedChange={(unconfirmed) =>
+									updateSharedField(field.key, {
+										...readSharedField(field.key),
+										unconfirmed,
+									})
+								}
+							/>
+						))}
+					</div>
+
+					<div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+						{SHARED_ENUM_FIELDS.map((field) => (
+							<SharedField
+								key={field.key}
+								label={field.label}
+								state={readSharedField(field.key)}
+								options={field.options}
+								onValueChange={(value) =>
+									updateSharedField(field.key, {
+										...readSharedField(field.key),
+										value,
+									})
+								}
+								onUnconfirmedChange={(unconfirmed) =>
+									updateSharedField(field.key, {
+										...readSharedField(field.key),
+										unconfirmed,
+									})
+								}
+							/>
+						))}
+					</div>
 				</div>
 			</section>
 
