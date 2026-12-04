@@ -1,18 +1,31 @@
 import { DurableObject } from "cloudflare:workers";
 
+type StoredDraft = {
+	summary: string;
+	phases: Array<{ title: string; detail: string }>;
+	gaps: Array<{ fact: string; label: string; note: string }>;
+	draftId: string;
+	model: string;
+	scope: "demo-only";
+	authorizesProductionChanges: false;
+};
+
 /**
  * WorkflowStatusDO - Durable Object for managing workflow state and WebSocket connections
  *
  * Responsibilities:
  * - Accept and manage WebSocket connections using hibernation API
  * - Track step statuses for a workflow instance
+ * - Persist and broadcast the generated draft
  * - Broadcast updates to all connected clients
- * - Provide RPC method for workflow to update step status
+ * - Provide RPC methods for the workflow to update step status and publish the draft
  */
 export class WorkflowStatusDO extends DurableObject {
 	private stepStatuses: Map<string, string>;
 	private currentStep: string | null;
 	private workflowStatus: "running" | "completed" | "error";
+	private draft: StoredDraft | null;
+	private draftId: string | null;
 
 	constructor(ctx: DurableObjectState, env: Env) {
 		super(ctx, env);
@@ -20,6 +33,8 @@ export class WorkflowStatusDO extends DurableObject {
 		this.stepStatuses = new Map();
 		this.currentStep = null;
 		this.workflowStatus = "running";
+		this.draft = null;
+		this.draftId = null;
 
 		// Load state from durable storage to survive hibernation/eviction
 		ctx.blockConcurrencyWhile(async () => {
@@ -29,6 +44,8 @@ export class WorkflowStatusDO extends DurableObject {
 			const storedWorkflowStatus = await ctx.storage.get<
 				"running" | "completed" | "error"
 			>("workflowStatus");
+			const storedDraft = await ctx.storage.get<StoredDraft>("draft");
+			const storedDraftId = await ctx.storage.get<string>("draftId");
 
 			if (storedStatuses) {
 				this.stepStatuses = new Map(Object.entries(storedStatuses));
@@ -36,6 +53,8 @@ export class WorkflowStatusDO extends DurableObject {
 				const steps = [
 					"process data",
 					"wait 2 seconds",
+					"generate draft",
+					"publish draft",
 					"wait for approval",
 					"final",
 				];
@@ -44,6 +63,8 @@ export class WorkflowStatusDO extends DurableObject {
 
 			this.currentStep = storedCurrent ?? null;
 			this.workflowStatus = storedWorkflowStatus ?? "running";
+			this.draft = storedDraft ?? null;
+			this.draftId = storedDraftId ?? null;
 		});
 	}
 
@@ -55,7 +76,7 @@ export class WorkflowStatusDO extends DurableObject {
 			// Use hibernation API - acceptWebSocket allows the DO to hibernate
 			this.ctx.acceptWebSocket(server);
 
-			// Send current state immediately upon connection
+			// Send current state immediately upon connection, draft included
 			server.send(JSON.stringify(this.getStateMessage()));
 
 			return new Response(null, { status: 101, webSocket: client });
@@ -75,10 +96,15 @@ export class WorkflowStatusDO extends DurableObject {
 			this.currentStep = stepName;
 		}
 
+		if (status === "error") {
+			this.workflowStatus = "error";
+			this.currentStep = stepName;
+		}
+
 		const allCompleted = Array.from(this.stepStatuses.values()).every(
 			(s) => s === "completed",
 		);
-		if (allCompleted) {
+		if (allCompleted && this.workflowStatus !== "error") {
 			this.workflowStatus = "completed";
 			this.currentStep = null;
 		}
@@ -89,6 +115,21 @@ export class WorkflowStatusDO extends DurableObject {
 		);
 		await this.ctx.storage.put("currentStep", this.currentStep);
 		await this.ctx.storage.put("workflowStatus", this.workflowStatus);
+
+		this.broadcast(this.getStateMessage());
+	}
+
+	/**
+	 * RPC method called by the workflow to publish the generated draft.
+	 * Persisted so a browser that reconnects after a refresh still receives it.
+	 * Idempotent: writing the same draftId and draft twice is harmless.
+	 */
+	async setDraft(draftId: string, draft: StoredDraft): Promise<void> {
+		this.draftId = draftId;
+		this.draft = draft;
+
+		await this.ctx.storage.put("draftId", draftId);
+		await this.ctx.storage.put("draft", draft);
 
 		this.broadcast(this.getStateMessage());
 	}
@@ -139,6 +180,8 @@ export class WorkflowStatusDO extends DurableObject {
 			currentStep: this.currentStep,
 			stepStatuses: Object.fromEntries(this.stepStatuses),
 			workflowStatus: this.workflowStatus,
+			draft: this.draft,
+			draftId: this.draftId,
 			timestamp: Date.now(),
 		};
 	}
