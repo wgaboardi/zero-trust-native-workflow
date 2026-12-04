@@ -1,5 +1,10 @@
 import { DurableObject } from "cloudflare:workers";
 
+/**
+ * Stored shapes are deliberately structural rather than imported from src/,
+ * so the Worker bundle never depends on browser types.
+ */
+
 type StoredReportedField = {
 	status: "unknown" | "reported" | "unconfirmed";
 	value?: string;
@@ -12,22 +17,32 @@ type StoredGapEntry = {
 	value: string | null;
 };
 
+type StoredApplicationGap = {
+	app: string;
+	unknown: StoredGapEntry[];
+	unconfirmed: StoredGapEntry[];
+	reported: Array<{ fact: string; label: string; value: string }>;
+};
+
 type StoredDraft = {
 	suppliedFacts: {
 		orgName: string | null;
 		teamSize: number | null;
 		apps: string[] | null;
 		riskTolerance: "low" | "medium" | "high" | null;
-		/** Absent on drafts generated before the shared-context increment. */
 		shared?: Record<string, StoredReportedField>;
+		applicationProfiles?: Array<{
+			name: string;
+			fields: Record<string, StoredReportedField>;
+		}>;
 	};
-	/** Absent on drafts generated before the shared-context increment. */
 	gapAssessment?: {
 		unknown: StoredGapEntry[];
 		unconfirmed: StoredGapEntry[];
 		reported: Array<{ fact: string; label: string; value: string }>;
 		requiredIds: string[];
 	};
+	applicationGaps?: StoredApplicationGap[];
 	appStatus: Array<{
 		app: string;
 		productionExpansion: "unresolved" | "deferred";
@@ -67,6 +82,18 @@ type StoredDraft = {
 	authorizesProductionChanges: false;
 };
 
+type StoredApproval = {
+	decision: "approved" | "rejected" | "invalid";
+	approved: boolean | null;
+	comment: string | null;
+	draftId: string | null;
+	reason: string | null;
+	scope: "demo-only";
+	authorizesProductionChanges: false;
+	note: string;
+	recordedAt: number;
+};
+
 /**
  * WorkflowStatusDO - Durable Object for managing workflow state and WebSocket connections
  *
@@ -74,8 +101,8 @@ type StoredDraft = {
  * - Accept and manage WebSocket connections using hibernation API
  * - Track step statuses for a workflow instance
  * - Persist and broadcast the generated draft
- * - Broadcast updates to all connected clients
- * - Provide RPC methods for the workflow to update step status and publish the draft
+ * - Persist and broadcast the recorded review decision
+ * - Provide RPC methods for the workflow to update state
  */
 export class WorkflowStatusDO extends DurableObject {
 	private stepStatuses: Map<string, string>;
@@ -83,6 +110,7 @@ export class WorkflowStatusDO extends DurableObject {
 	private workflowStatus: "running" | "completed" | "error";
 	private draft: StoredDraft | null;
 	private draftId: string | null;
+	private approval: StoredApproval | null;
 
 	constructor(ctx: DurableObjectState, env: Env) {
 		super(ctx, env);
@@ -92,6 +120,7 @@ export class WorkflowStatusDO extends DurableObject {
 		this.workflowStatus = "running";
 		this.draft = null;
 		this.draftId = null;
+		this.approval = null;
 
 		// Load state from durable storage to survive hibernation/eviction
 		ctx.blockConcurrencyWhile(async () => {
@@ -103,6 +132,7 @@ export class WorkflowStatusDO extends DurableObject {
 			>("workflowStatus");
 			const storedDraft = await ctx.storage.get<StoredDraft>("draft");
 			const storedDraftId = await ctx.storage.get<string>("draftId");
+			const storedApproval = await ctx.storage.get<StoredApproval>("approval");
 
 			if (storedStatuses) {
 				this.stepStatuses = new Map(Object.entries(storedStatuses));
@@ -115,13 +145,14 @@ export class WorkflowStatusDO extends DurableObject {
 					"wait for approval",
 					"final",
 				];
-				steps.forEach((s) => this.stepStatuses.set(s, "pending"));
+				steps.forEach((step) => this.stepStatuses.set(step, "pending"));
 			}
 
 			this.currentStep = storedCurrent ?? null;
 			this.workflowStatus = storedWorkflowStatus ?? "running";
 			this.draft = storedDraft ?? null;
 			this.draftId = storedDraftId ?? null;
+			this.approval = storedApproval ?? null;
 		});
 	}
 
@@ -143,8 +174,8 @@ export class WorkflowStatusDO extends DurableObject {
 	}
 
 	/**
-	 * RPC method called by the workflow to update step status
-	 * This is called via stub.updateStep() from the workflow
+	 * RPC method called by the workflow to update step status.
+	 * Idempotent, so it is safe to call outside step.do.
 	 */
 	async updateStep(stepName: string, status: string): Promise<void> {
 		this.stepStatuses.set(stepName, status);
@@ -159,7 +190,7 @@ export class WorkflowStatusDO extends DurableObject {
 		}
 
 		const allCompleted = Array.from(this.stepStatuses.values()).every(
-			(s) => s === "completed",
+			(value) => value === "completed",
 		);
 		if (allCompleted && this.workflowStatus !== "error") {
 			this.workflowStatus = "completed";
@@ -187,6 +218,18 @@ export class WorkflowStatusDO extends DurableObject {
 
 		await this.ctx.storage.put("draftId", draftId);
 		await this.ctx.storage.put("draft", draft);
+
+		this.broadcast(this.getStateMessage());
+	}
+
+	/**
+	 * RPC method called by the workflow once the review decision is recorded.
+	 * Persisted so the decision survives a refresh and the report stays readable.
+	 */
+	async setApproval(approval: StoredApproval): Promise<void> {
+		this.approval = approval;
+
+		await this.ctx.storage.put("approval", approval);
 
 		this.broadcast(this.getStateMessage());
 	}
@@ -239,7 +282,53 @@ export class WorkflowStatusDO extends DurableObject {
 			workflowStatus: this.workflowStatus,
 			draft: this.draft,
 			draftId: this.draftId,
+			approval: this.approval,
 			timestamp: Date.now(),
 		};
 	}
 }
+
+/**
+ * ChatSessionDO - bounded conversation memory for the planning assistant.
+ *
+ * One object per browser session, addressed by a client-generated session id.
+ * History is capped so a long conversation cannot grow without bound, and the
+ * stored transcript is the only state the chat endpoint reads.
+ */
+export class ChatSessionDO extends DurableObject {
+	private messages: ChatMessage[];
+
+	constructor(ctx: DurableObjectState, env: Env) {
+		super(ctx, env);
+		this.messages = [];
+
+		ctx.blockConcurrencyWhile(async () => {
+			const stored = await ctx.storage.get<ChatMessage[]>("messages");
+			this.messages = Array.isArray(stored) ? stored : [];
+		});
+	}
+
+	async getHistory(): Promise<ChatMessage[]> {
+		return this.messages;
+	}
+
+	async append(entries: ChatMessage[]): Promise<ChatMessage[]> {
+		const next = [...this.messages, ...entries];
+		this.messages = next.slice(-MAX_CHAT_MESSAGES);
+		await this.ctx.storage.put("messages", this.messages);
+		return this.messages;
+	}
+
+	async clear(): Promise<void> {
+		this.messages = [];
+		await this.ctx.storage.delete("messages");
+	}
+}
+
+export type ChatMessage = {
+	role: "user" | "assistant";
+	content: string;
+	at: number;
+};
+
+export const MAX_CHAT_MESSAGES = 40;

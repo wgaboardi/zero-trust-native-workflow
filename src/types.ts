@@ -1,5 +1,5 @@
 /**
- * Shared TypeScript types for the Workflows starter template
+ * Shared TypeScript types for the Zero Trust Rollout Planner
  */
 
 export type StepStatus =
@@ -19,8 +19,8 @@ export interface StepDefinition {
 }
 
 /**
- * Tri-state for every shared-context input. There is no fourth state and no
- * default. None of the three establishes verified readiness.
+ * Tri-state for every planning input. There is no fourth state and no default.
+ * None of the three establishes verified readiness.
  */
 export type ReportedField<T> =
 	| { status: "unknown" }
@@ -29,6 +29,9 @@ export type ReportedField<T> =
 
 export type CoverageLevel = "none" | "partial" | "all" | "varies";
 export type Availability = "available" | "planned" | "not_available";
+export type SsoSupport = "sso" | "partial" | "none";
+export type ProposedAccessMethod = "sso" | "proxy" | "agent" | "other";
+export type Compatibility = "compatible" | "requires_remediation" | "incompatible";
 
 export interface SharedPilotContext {
 	objective: ReportedField<string>;
@@ -43,6 +46,36 @@ export interface SharedPilotContext {
 	constraints: ReportedField<string>;
 }
 
+/**
+ * SSO support and compatibility with the proposed access method are separate
+ * facts. An application with no SSO can still be compatible through a proxy or
+ * an agent, so `ssoSupport: "none"` never implies incompatibility.
+ */
+export interface ApplicationProfile {
+	name: string;
+	pilotUserGroups: ReportedField<string>;
+	authenticationMethods: ReportedField<string>;
+	ssoSupport: ReportedField<SsoSupport>;
+	proposedAccessMethod: ReportedField<ProposedAccessMethod>;
+	compatibility: ReportedField<Compatibility>;
+	networkAccessPaths: ReportedField<string>;
+	networkRestrictions: ReportedField<string>;
+	owner: ReportedField<string>;
+}
+
+export type ApplicationProfileKey = Exclude<keyof ApplicationProfile, "name">;
+
+export const APPLICATION_FACT_LABELS: Record<ApplicationProfileKey, string> = {
+	pilotUserGroups: "Pilot user groups",
+	authenticationMethods: "Current authentication methods",
+	ssoSupport: "SSO support",
+	proposedAccessMethod: "Proposed access method",
+	compatibility: "Compatibility with the proposed access method",
+	networkAccessPaths: "Network access paths",
+	networkRestrictions: "Network restrictions",
+	owner: "Application owner",
+};
+
 export interface DraftPhase {
 	title: string;
 	goal: string;
@@ -53,12 +86,9 @@ export interface DraftPhase {
 }
 
 export interface DraftGap {
-	/** Canonical identifier from the workflow catalogue. */
 	fact: string;
-	/** Readable label injected by the workflow, never by the model. */
 	label: string;
 	status: "unknown" | "unconfirmed";
-	/** Present only when the fact was reported but flagged unconfirmed. */
 	value: string | null;
 	note: string;
 }
@@ -103,19 +133,26 @@ export interface GapAssessment {
 	requiredIds: string[];
 }
 
+export interface ApplicationGap {
+	app: string;
+	unknown: GapEntry[];
+	unconfirmed: GapEntry[];
+	reported: ReportedFact[];
+}
+
 export interface SuppliedFacts {
 	orgName: string | null;
 	teamSize: number | null;
 	apps: string[] | null;
 	riskTolerance: "low" | "medium" | "high" | null;
-	/** Absent on drafts generated before the shared-context increment. */
 	shared?: SharedPilotContext;
+	applicationProfiles?: ApplicationProfile[];
 }
 
 export interface WorkflowDraft {
 	suppliedFacts: SuppliedFacts;
-	/** Absent on drafts generated before the shared-context increment. */
 	gapAssessment?: GapAssessment;
+	applicationGaps?: ApplicationGap[];
 	appStatus: DraftAppStatus[];
 	decisions: DraftDecision[];
 	constraints: string[];
@@ -129,6 +166,18 @@ export interface WorkflowDraft {
 	authorizesProductionChanges: false;
 }
 
+export interface ApprovalRecord {
+	decision: "approved" | "rejected" | "invalid";
+	approved: boolean | null;
+	comment: string | null;
+	draftId: string | null;
+	reason: string | null;
+	scope: "demo-only";
+	authorizesProductionChanges: false;
+	note: string;
+	recordedAt: number;
+}
+
 export interface WorkflowState {
 	instanceId: string | null;
 	currentStep: string | null;
@@ -136,6 +185,7 @@ export interface WorkflowState {
 	workflowStatus: WorkflowStatus;
 	wsConnected: boolean;
 	draft: WorkflowDraft | null;
+	approval: ApprovalRecord | null;
 }
 
 export interface WorkflowUpdateMessage {
@@ -145,7 +195,20 @@ export interface WorkflowUpdateMessage {
 	workflowStatus: "running" | "completed" | "error";
 	draft?: WorkflowDraft | null;
 	draftId?: string | null;
+	approval?: ApprovalRecord | null;
 	timestamp: number;
+}
+
+export interface ChatMessage {
+	role: "user" | "assistant";
+	content: string;
+	at: number;
+}
+
+export interface ChatUpdate {
+	field: string;
+	value: string;
+	unconfirmed: boolean;
 }
 
 // Step definitions for the workflow

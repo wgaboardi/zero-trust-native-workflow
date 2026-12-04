@@ -2,10 +2,14 @@ import { useState, useEffect } from "react";
 import { WorkflowDiagram } from "./components/WorkflowDiagram";
 import { CodeDisplay } from "./components/CodeDisplay";
 import { BackgroundDots } from "./components/BackgroundDots";
+import { ChatPanel } from "./components/ChatPanel";
+import { ReportView } from "./components/ReportView";
 import { useWorkflowWebSocket } from "./hooks/useWorkflowWebSocket";
 import { WORKFLOW_STEPS } from "./types";
+import type { ChatUpdate } from "./types";
 
 const INSTANCE_STORAGE_KEY = "workflow-instance-id";
+const CHAT_STORAGE_KEY = "workflow-chat-session";
 
 const inputClassName =
 	"w-full rounded-lg bg-white/70 dark:bg-neutral-900/70 ring-1 ring-black/5 dark:ring-white/10 px-3 py-2 text-sm text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 focus:outline-none focus:ring-2 focus:ring-blue-400/40";
@@ -13,7 +17,7 @@ const inputClassName =
 const labelClassName =
 	"flex flex-col gap-1 text-xs font-medium text-neutral-600 dark:text-neutral-400";
 
-type SharedFieldState = { value: string; unconfirmed: boolean };
+type FieldState = { value: string; unconfirmed: boolean };
 
 interface SharedTextField {
 	key: string;
@@ -51,12 +55,30 @@ const AVAILABILITY_OPTIONS = [
 	{ value: "not_available", label: "Not available" },
 ];
 
+const SSO_OPTIONS = [
+	{ value: "", label: "Not specified" },
+	{ value: "sso", label: "SSO supported" },
+	{ value: "partial", label: "Partial SSO" },
+	{ value: "none", label: "No SSO" },
+];
+
+const ACCESS_METHOD_OPTIONS = [
+	{ value: "", label: "Not specified" },
+	{ value: "sso", label: "Direct SSO" },
+	{ value: "proxy", label: "Access proxy" },
+	{ value: "agent", label: "Device agent" },
+	{ value: "other", label: "Other" },
+];
+
+const COMPATIBILITY_OPTIONS = [
+	{ value: "", label: "Not specified" },
+	{ value: "compatible", label: "Compatible" },
+	{ value: "requires_remediation", label: "Requires remediation" },
+	{ value: "incompatible", label: "Incompatible" },
+];
+
 const SHARED_ENUM_FIELDS: SharedEnumField[] = [
-	{
-		key: "mfaCoverage",
-		label: "MFA coverage",
-		options: COVERAGE_OPTIONS,
-	},
+	{ key: "mfaCoverage", label: "MFA coverage", options: COVERAGE_OPTIONS },
 	{
 		key: "deviceComplianceCoverage",
 		label: "Device compliance coverage",
@@ -74,23 +96,62 @@ const SHARED_ENUM_FIELDS: SharedEnumField[] = [
 	},
 ];
 
-interface SharedFieldProps {
+interface ProfileFieldDefinition {
+	key: string;
 	label: string;
-	state: SharedFieldState;
+	options?: Array<{ value: string; label: string }>;
+}
+
+const PROFILE_FIELDS: ProfileFieldDefinition[] = [
+	{ key: "pilotUserGroups", label: "Pilot user groups" },
+	{ key: "authenticationMethods", label: "Current authentication methods" },
+	{ key: "ssoSupport", label: "SSO support", options: SSO_OPTIONS },
+	{
+		key: "proposedAccessMethod",
+		label: "Proposed access method",
+		options: ACCESS_METHOD_OPTIONS,
+	},
+	{
+		key: "compatibility",
+		label: "Compatibility with the proposed access method",
+		options: COMPATIBILITY_OPTIONS,
+	},
+	{ key: "networkAccessPaths", label: "Network access paths" },
+	{ key: "networkRestrictions", label: "Network restrictions" },
+	{ key: "owner", label: "Application owner" },
+];
+
+interface ApplicationCardState {
+	id: string;
+	name: string;
+	fields: Record<string, FieldState>;
+}
+
+const emptyField = (): FieldState => ({ value: "", unconfirmed: false });
+
+const createCard = (): ApplicationCardState => ({
+	id: crypto.randomUUID(),
+	name: "",
+	fields: Object.fromEntries(PROFILE_FIELDS.map((field) => [field.key, emptyField()])),
+});
+
+interface FieldControlProps {
+	label: string;
+	state: FieldState;
 	onValueChange: (value: string) => void;
 	onUnconfirmedChange: (unconfirmed: boolean) => void;
 	options?: Array<{ value: string; label: string }>;
 	multiline?: boolean;
 }
 
-function SharedField({
+function FieldControl({
 	label,
 	state,
 	onValueChange,
 	onUnconfirmedChange,
 	options,
 	multiline,
-}: SharedFieldProps) {
+}: FieldControlProps) {
 	return (
 		<div className="flex flex-col gap-1">
 			<label className={labelClassName}>
@@ -143,7 +204,7 @@ function SharedField({
 
 function App() {
 	// Restored after a refresh so the WebSocket can reconnect to the same
-	// instance and the Durable Object can replay progress and the draft.
+	// instance and the Durable Object can replay progress, draft and decision.
 	const [instanceId, setInstanceId] = useState<string | null>(() => {
 		try {
 			return window.sessionStorage.getItem(INSTANCE_STORAGE_KEY);
@@ -151,12 +212,26 @@ function App() {
 			return null;
 		}
 	});
+	const [chatSessionId] = useState<string>(() => {
+		try {
+			const existing = window.sessionStorage.getItem(CHAT_STORAGE_KEY);
+			if (existing) {
+				return existing;
+			}
+			const created = crypto.randomUUID().replace(/-/g, "");
+			window.sessionStorage.setItem(CHAT_STORAGE_KEY, created);
+			return created;
+		} catch {
+			return crypto.randomUUID().replace(/-/g, "");
+		}
+	});
+
 	const [isStarting, setIsStarting] = useState(false);
 	const [orgName, setOrgName] = useState("");
 	const [teamSize, setTeamSize] = useState("");
-	const [apps, setApps] = useState("");
 	const [riskTolerance, setRiskTolerance] = useState("");
-	const [shared, setShared] = useState<Record<string, SharedFieldState>>({});
+	const [shared, setShared] = useState<Record<string, FieldState>>({});
+	const [applications, setApplications] = useState<ApplicationCardState[]>([]);
 	const [formError, setFormError] = useState<string | null>(null);
 	const workflowState = useWorkflowWebSocket(instanceId);
 
@@ -173,15 +248,6 @@ function App() {
 	}, [instanceId]);
 
 	useEffect(() => {
-		if (workflowState.workflowStatus === "completed") {
-			const timer = setTimeout(() => {
-				setInstanceId(null);
-			}, 1500);
-			return () => clearTimeout(timer);
-		}
-	}, [workflowState.workflowStatus]);
-
-	useEffect(() => {
 		if (
 			workflowState.workflowStatus === "running" &&
 			workflowState.currentStep
@@ -190,11 +256,71 @@ function App() {
 		}
 	}, [workflowState.workflowStatus, workflowState.currentStep]);
 
-	const readSharedField = (key: string): SharedFieldState =>
-		shared[key] ?? { value: "", unconfirmed: false };
+	const readSharedField = (key: string): FieldState =>
+		shared[key] ?? emptyField();
 
-	const updateSharedField = (key: string, next: SharedFieldState) => {
+	const updateSharedField = (key: string, next: FieldState) => {
 		setShared((current) => ({ ...current, [key]: next }));
+	};
+
+	const updateApplicationName = (id: string, name: string) => {
+		setApplications((current) =>
+			current.map((card) => (card.id === id ? { ...card, name } : card)),
+		);
+	};
+
+	const updateApplicationField = (
+		id: string,
+		key: string,
+		next: FieldState,
+	) => {
+		setApplications((current) =>
+			current.map((card) =>
+				card.id === id
+					? { ...card, fields: { ...card.fields, [key]: next } }
+					: card,
+			),
+		);
+	};
+
+	const removeApplication = (id: string) => {
+		setApplications((current) => current.filter((card) => card.id !== id));
+	};
+
+	const applyChatUpdates = (updates: ChatUpdate[]) => {
+		for (const update of updates) {
+			const next: FieldState = {
+				value: update.value,
+				unconfirmed: update.unconfirmed,
+			};
+			if (update.field === "orgName") {
+				setOrgName(update.value);
+			} else if (update.field === "teamSize") {
+				setTeamSize(update.value);
+			} else if (update.field === "riskTolerance") {
+				setRiskTolerance(update.value);
+			} else {
+				updateSharedField(update.field, next);
+			}
+		}
+	};
+
+	const buildSnapshot = () => {
+		const sharedSnapshot: Record<string, FieldState> = {};
+		for (const [key, entry] of Object.entries(shared)) {
+			if (entry.value.trim() !== "") {
+				sharedSnapshot[key] = entry;
+			}
+		}
+		return {
+			orgName: orgName.trim() || null,
+			teamSize: teamSize.trim() || null,
+			riskTolerance: riskTolerance || null,
+			shared: sharedSnapshot,
+			applications: applications
+				.filter((card) => card.name.trim() !== "")
+				.map((card) => ({ name: card.name.trim() })),
+		};
 	};
 
 	const handleStartWorkflow = async () => {
@@ -207,6 +333,10 @@ function App() {
 			apps?: string[];
 			riskTolerance?: "low" | "medium" | "high";
 			shared?: Record<string, { value: string; unconfirmed: boolean }>;
+			applicationProfiles?: Array<{
+				name: string;
+				fields: Record<string, { value: string; unconfirmed: boolean }>;
+			}>;
 		} = {};
 
 		const trimmedOrgName = orgName.trim();
@@ -225,20 +355,49 @@ function App() {
 			body.teamSize = parsedTeamSize;
 		}
 
-		const appNames = apps
-			.split("\n")
-			.map((line) => line.trim())
-			.filter((line) => line !== "");
-		if (appNames.length > 0) {
-			body.apps = appNames;
-		}
-
 		if (riskTolerance !== "") {
 			body.riskTolerance = riskTolerance as "low" | "medium" | "high";
 		}
 
-		// Blank shared fields are omitted, so the workflow sees them as unknown
-		// rather than as empty strings.
+		// Applications are derived from the cards, so renaming or removing a card
+		// moves its profile with it and can never orphan a profile.
+		const named = applications.filter((card) => card.name.trim() !== "");
+		const seen = new Set<string>();
+		for (const card of named) {
+			const key = card.name.trim().toLowerCase();
+			if (seen.has(key)) {
+				setFormError(
+					`Two applications are named "${card.name.trim()}". Give each a unique name.`,
+				);
+				setIsStarting(false);
+				return;
+			}
+			seen.add(key);
+		}
+
+		if (named.length > 0) {
+			body.apps = named.map((card) => card.name.trim());
+
+			const profiles = named
+				.map((card) => {
+					const fields: Record<string, { value: string; unconfirmed: boolean }> =
+						{};
+					for (const [key, entry] of Object.entries(card.fields)) {
+						const value = entry.value.trim();
+						if (value === "") {
+							continue;
+						}
+						fields[key] = { value, unconfirmed: entry.unconfirmed };
+					}
+					return { name: card.name.trim(), fields };
+				})
+				.filter((profile) => Object.keys(profile.fields).length > 0);
+
+			if (profiles.length > 0) {
+				body.applicationProfiles = profiles;
+			}
+		}
+
 		const sharedPayload: Record<
 			string,
 			{ value: string; unconfirmed: boolean }
@@ -282,15 +441,25 @@ function App() {
 		}
 	};
 
+	const startNewAnalysis = () => {
+		setInstanceId(null);
+		setIsStarting(false);
+		setFormError(null);
+		window.scrollTo({ top: 0, behavior: "smooth" });
+	};
+
+	const showReport =
+		workflowState.draft !== null && workflowState.approval !== null;
+
 	return (
 		<div className="min-h-screen bg-neutral-50/30 dark:bg-neutral-950 flex flex-col relative">
 			{/* Background dots across entire page */}
-			<div className="absolute inset-0 text-neutral-200/50 dark:text-neutral-700/40 overflow-hidden">
+			<div className="absolute inset-0 text-neutral-200/50 dark:text-neutral-700/40 overflow-hidden print:hidden">
 				<BackgroundDots />
 			</div>
 
 			{/* Minimal Integrated Header */}
-			<header className="px-6 pt-6 pb-4 relative z-10">
+			<header className="px-6 pt-6 pb-4 relative z-10 print:hidden">
 				<div className="flex items-center justify-between">
 					<div className="flex items-center gap-3">
 						<svg
@@ -310,7 +479,7 @@ function App() {
 						</svg>
 						<div className="w-px h-4 bg-neutral-300/50 dark:bg-neutral-600/50" />
 						<h1 className="text-sm font-medium text-neutral-600 dark:text-neutral-400">
-							Workflows Starter Template
+							Zero Trust Rollout Planner
 						</h1>
 					</div>
 
@@ -326,7 +495,7 @@ function App() {
 			</header>
 
 			{/* Planning context - optional inputs sent to the Workflow */}
-			<section className="px-6 pb-4 relative z-10">
+			<section className="px-6 pb-4 relative z-10 print:hidden">
 				<div className="mx-auto max-w-3xl backdrop-blur-xl bg-white/60 dark:bg-neutral-900/60 ring-1 ring-black/5 dark:ring-white/10 rounded-xl p-4 flex flex-col gap-3">
 					<div className="flex flex-col gap-0.5">
 						<h2 className="text-sm font-medium text-neutral-900 dark:text-neutral-100">
@@ -364,17 +533,6 @@ function App() {
 					</div>
 
 					<label className={labelClassName}>
-						Applications (one per line)
-						<textarea
-							rows={3}
-							value={apps}
-							onChange={(event) => setApps(event.target.value)}
-							placeholder="Optional"
-							className={inputClassName}
-						/>
-					</label>
-
-					<label className={labelClassName}>
 						Risk tolerance
 						<select
 							value={riskTolerance}
@@ -397,7 +555,7 @@ function App() {
 			</section>
 
 			{/* Shared pilot context - optional, tri-state per field */}
-			<section className="px-6 pb-4 relative z-10">
+			<section className="px-6 pb-4 relative z-10 print:hidden">
 				<div className="mx-auto max-w-3xl backdrop-blur-xl bg-white/60 dark:bg-neutral-900/60 ring-1 ring-black/5 dark:ring-white/10 rounded-xl p-4 flex flex-col gap-3">
 					<div className="flex flex-col gap-0.5">
 						<h2 className="text-sm font-medium text-neutral-900 dark:text-neutral-100">
@@ -412,7 +570,7 @@ function App() {
 
 					<div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
 						{SHARED_TEXT_FIELDS.map((field) => (
-							<SharedField
+							<FieldControl
 								key={field.key}
 								label={field.label}
 								state={readSharedField(field.key)}
@@ -435,7 +593,7 @@ function App() {
 
 					<div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
 						{SHARED_ENUM_FIELDS.map((field) => (
-							<SharedField
+							<FieldControl
 								key={field.key}
 								label={field.label}
 								state={readSharedField(field.key)}
@@ -458,8 +616,106 @@ function App() {
 				</div>
 			</section>
 
+			{/* Application profiles - one card per application */}
+			<section className="px-6 pb-4 relative z-10 print:hidden">
+				<div className="mx-auto max-w-3xl backdrop-blur-xl bg-white/60 dark:bg-neutral-900/60 ring-1 ring-black/5 dark:ring-white/10 rounded-xl p-4 flex flex-col gap-3">
+					<div className="flex flex-wrap items-center justify-between gap-2">
+						<div className="flex flex-col gap-0.5">
+							<h2 className="text-sm font-medium text-neutral-900 dark:text-neutral-100">
+								Applications
+							</h2>
+							<p className="text-xs text-neutral-500 dark:text-neutral-400">
+								Each card is one application and its profile. Renaming or
+								removing a card moves its facts with it.
+							</p>
+						</div>
+						<button
+							onClick={() =>
+								setApplications((current) => [...current, createCard()])
+							}
+							className="rounded-lg bg-neutral-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-neutral-700 dark:bg-neutral-700"
+						>
+							Add application
+						</button>
+					</div>
+
+					{applications.length === 0 ? (
+						<p className="text-xs text-neutral-500 dark:text-neutral-400">
+							No applications added.
+						</p>
+					) : (
+						applications.map((card) => (
+							<div
+								key={card.id}
+								className="flex flex-col gap-2 rounded-lg bg-black/[0.02] p-3 dark:bg-white/[0.03]"
+							>
+								<div className="flex items-end gap-2">
+									<label className={`${labelClassName} flex-1`}>
+										Application name
+										<input
+											type="text"
+											value={card.name}
+											onChange={(event) =>
+												updateApplicationName(card.id, event.target.value)
+											}
+											placeholder="Required"
+											className={inputClassName}
+										/>
+									</label>
+									<button
+										onClick={() => removeApplication(card.id)}
+										className="rounded-lg px-3 py-2 text-xs font-medium text-neutral-600 ring-1 ring-black/10 hover:bg-black/5 dark:text-neutral-300 dark:ring-white/10 dark:hover:bg-white/5"
+									>
+										Remove
+									</button>
+								</div>
+
+								<div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+									{PROFILE_FIELDS.map((field) => (
+										<FieldControl
+											key={field.key}
+											label={field.label}
+											state={card.fields[field.key] ?? emptyField()}
+											options={field.options}
+											onValueChange={(value) =>
+												updateApplicationField(card.id, field.key, {
+													...(card.fields[field.key] ?? emptyField()),
+													value,
+												})
+											}
+											onUnconfirmedChange={(unconfirmed) =>
+												updateApplicationField(card.id, field.key, {
+													...(card.fields[field.key] ?? emptyField()),
+													unconfirmed,
+												})
+											}
+										/>
+									))}
+								</div>
+							</div>
+						))
+					)}
+				</div>
+			</section>
+
+			{/* Chat - advisory only, never writes to the confirmed snapshot */}
+			<ChatPanel
+				sessionId={chatSessionId}
+				snapshot={buildSnapshot()}
+				onApply={applyChatUpdates}
+			/>
+
+			{/* Completed report - stays visible after the decision and a refresh */}
+			{showReport && workflowState.draft ? (
+				<ReportView
+					draft={workflowState.draft}
+					approval={workflowState.approval}
+					onStartNew={startNewAnalysis}
+				/>
+			) : null}
+
 			{/* Main content - unified canvas */}
-			<main className="flex-1 flex flex-col lg:flex-row overflow-hidden relative z-10">
+			<main className="flex-1 flex flex-col lg:flex-row overflow-hidden relative z-10 print:hidden">
 				{/* Left side - Code (responsive width) */}
 				<div className="w-full lg:w-[60%] overflow-hidden px-6 pb-6">
 					<CodeDisplay

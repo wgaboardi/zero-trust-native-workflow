@@ -33,9 +33,9 @@ type PlanningFields = {
 };
 
 /**
- * Tri-state for every shared-context input. There is no fourth state and no
- * default: a value is either absent, user-reported, or reported-but-unconfirmed.
- * None of the three establishes verified readiness.
+ * Tri-state for every planning input. There is no fourth state and no default:
+ * a value is either absent, user-reported, or reported-but-unconfirmed. None of
+ * the three establishes verified readiness.
  */
 type ReportedField<T> =
 	| { status: "unknown" }
@@ -58,6 +58,44 @@ type SharedPilotContext = {
 	constraints: ReportedField<string>;
 };
 
+type SsoSupport = "sso" | "partial" | "none";
+type ProposedAccessMethod = "sso" | "proxy" | "agent" | "other";
+type Compatibility = "compatible" | "requires_remediation" | "incompatible";
+
+/**
+ * SSO support and compatibility with the proposed access method are separate
+ * facts on purpose. An application with no SSO can still be compatible through
+ * a proxy or an agent, so `ssoSupport: "none"` never implies incompatibility.
+ */
+type ApplicationProfile = {
+	name: string;
+	pilotUserGroups: ReportedField<string>;
+	authenticationMethods: ReportedField<string>;
+	ssoSupport: ReportedField<SsoSupport>;
+	proposedAccessMethod: ReportedField<ProposedAccessMethod>;
+	compatibility: ReportedField<Compatibility>;
+	networkAccessPaths: ReportedField<string>;
+	networkRestrictions: ReportedField<string>;
+	owner: ReportedField<string>;
+};
+
+type ApplicationProfileKey = Exclude<keyof ApplicationProfile, "name">;
+
+const APPLICATION_FACT_LABELS: Record<ApplicationProfileKey, string> = {
+	pilotUserGroups: "Pilot user groups",
+	authenticationMethods: "Current authentication methods",
+	ssoSupport: "SSO support",
+	proposedAccessMethod: "Proposed access method",
+	compatibility: "Compatibility with the proposed access method",
+	networkAccessPaths: "Network access paths",
+	networkRestrictions: "Network restrictions",
+	owner: "Application owner",
+};
+
+const APPLICATION_FACT_KEYS = Object.keys(
+	APPLICATION_FACT_LABELS,
+) as ApplicationProfileKey[];
+
 /**
  * `input_fields_valid` only means the supplied fields passed validation.
  * It does not mean the context is sufficient to plan a Zero Trust rollout.
@@ -66,15 +104,13 @@ type PlanningContext = {
 	status: "missing_context" | "partial_context" | "input_fields_valid";
 	fields: PlanningFields;
 	shared: SharedPilotContext;
+	applicationProfiles: ApplicationProfile[];
 	unknowns: Array<{ field: PlanningFieldName; reason: string }>;
 };
 
 /**
- * The authoritative gap catalogue. It is authored here, never by the model.
- *
- * A `read` of null means the fact has no input yet: either its input arrives in
- * the per-application increment, or it is never user-supplied at all
- * (production authorization). Those stay permanently unknown by design.
+ * The authoritative shared-context gap catalogue. It is authored here, never by
+ * the model. A `read` of null means the fact is never user-supplied.
  */
 type GapFact = {
 	id: string;
@@ -116,15 +152,6 @@ const GAP_FACTS: GapFact[] = [
 		label: "Success criteria",
 		read: (s) => s.successCriteria,
 	},
-	// No input yet: per-application increment.
-	{ id: "authentication_methods", label: "Authentication methods", read: null },
-	{ id: "application_owners", label: "Application owners", read: null },
-	{ id: "role_group_mapping", label: "Role and group mapping", read: null },
-	{
-		id: "existing_network_topology",
-		label: "Existing network topology",
-		read: null,
-	},
 	// Never user-supplied: production authorization is not an input.
 	{
 		id: "production_authorization",
@@ -152,6 +179,13 @@ type GapAssessment = {
 	reported: ReportedFact[];
 	/** Unknown plus unconfirmed: the exact set the model must explain. */
 	requiredIds: string[];
+};
+
+type ApplicationGap = {
+	app: string;
+	unknown: GapEntry[];
+	unconfirmed: GapEntry[];
+	reported: ReportedFact[];
 };
 
 /**
@@ -202,6 +236,55 @@ const assessGaps = (shared: SharedPilotContext): GapAssessment => {
 	};
 };
 
+const findProfile = (
+	profiles: ApplicationProfile[],
+	app: string,
+): ApplicationProfile | undefined =>
+	profiles.find(
+		(profile) => profile.name.toLowerCase() === app.toLowerCase(),
+	);
+
+/**
+ * Per-application gaps are computed here and never asked of the model, so the
+ * model's required set stays bounded no matter how many applications exist.
+ */
+const assessApplicationGaps = (
+	apps: string[],
+	profiles: ApplicationProfile[],
+): ApplicationGap[] =>
+	apps.map((app) => {
+		const profile = findProfile(profiles, app);
+		const unknown: GapEntry[] = [];
+		const unconfirmed: GapEntry[] = [];
+		const reported: ReportedFact[] = [];
+
+		for (const key of APPLICATION_FACT_KEYS) {
+			const label = APPLICATION_FACT_LABELS[key];
+			const fact = `${app.toLowerCase().replace(/\s+/g, "_")}.${key}`;
+
+			if (!profile) {
+				unknown.push({ fact, label, status: "unknown", value: null });
+				continue;
+			}
+
+			const field = profile[key] as ReportedField<string>;
+			if (field.status === "unknown") {
+				unknown.push({ fact, label, status: "unknown", value: null });
+			} else if (field.status === "unconfirmed") {
+				unconfirmed.push({
+					fact,
+					label,
+					status: "unconfirmed",
+					value: field.value,
+				});
+			} else {
+				reported.push({ fact, label, value: field.value });
+			}
+		}
+
+		return { app, unknown, unconfirmed, reported };
+	});
+
 /**
  * The five phases are fixed. Titles are enumerated in the schema and their
  * order is enforced by validation, so a generic "planning" phase cannot appear.
@@ -215,8 +298,6 @@ const DRAFT_PHASE_TITLES = [
 ] as const;
 
 type DraftPhaseTitle = (typeof DRAFT_PHASE_TITLES)[number];
-
-const LEGACY_REPORTING_APP = "Legacy Reporting";
 
 type DraftPhase = {
 	title: DraftPhaseTitle;
@@ -236,8 +317,9 @@ type DraftGap = {
 };
 
 /**
- * Deferral is scoped to production expansion only. A deferred application may
- * still appear in Discovery, isolated Pilot testing, and Validation.
+ * Deferral is scoped to production expansion only, and is derived by this
+ * workflow from reported compatibility. A deferred application may still appear
+ * in Discovery, isolated Pilot testing, and Validation.
  */
 type DraftDeferral = {
 	app: string;
@@ -249,7 +331,6 @@ type DraftBody = {
 	summary: string;
 	phases: DraftPhase[];
 	gaps: DraftGap[];
-	deferred: DraftDeferral[];
 };
 
 type SuppliedFacts = {
@@ -258,13 +339,9 @@ type SuppliedFacts = {
 	apps: string[] | null;
 	riskTolerance: RiskTolerance | null;
 	shared: SharedPilotContext;
+	applicationProfiles: ApplicationProfile[];
 };
 
-/**
- * Workflow-authored. Every supplied application is unresolved for production
- * expansion because its prerequisites are unverified, whether or not the
- * Legacy Reporting rule applies to it.
- */
 type DraftAppStatus = {
 	app: string;
 	productionExpansion: "unresolved" | "deferred";
@@ -273,24 +350,25 @@ type DraftAppStatus = {
 
 type DraftDecision = {
 	rule:
-		| "legacy_reporting_production_expansion"
 		| "expansion_requires_verified_prerequisites"
-		| "user_reported_is_not_verified";
+		| "user_reported_is_not_verified"
+		| "deferral_scope";
 	applies: boolean;
 	basis: string;
 	outcome:
-		| "deferred_from_production_expansion"
-		| "not_applicable"
 		| "all_applications_unresolved"
-		| "no_production_authorization";
+		| "no_production_authorization"
+		| "production_expansion_only";
 };
 
 type DraftEnvelope = DraftBody & {
 	suppliedFacts: SuppliedFacts;
 	gapAssessment: GapAssessment;
+	applicationGaps: ApplicationGap[];
 	appStatus: DraftAppStatus[];
 	decisions: DraftDecision[];
 	constraints: string[];
+	deferred: DraftDeferral[];
 	draftId: string;
 	model: string;
 	scope: "demo-only";
@@ -326,10 +404,10 @@ const MAX_APPS = 50;
 
 const DRAFT_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 /**
- * Provisional output budget. The required gap set shrinks as shared context is
- * supplied, so this increment reduces rather than increases output. The estimate
- * is not a guarantee; truncation is detected through the finish reason and
- * structural validation.
+ * Provisional output budget. The required gap set is bounded by the shared
+ * context only, so this does not grow with the number of applications. The
+ * estimate is not a guarantee; truncation is detected through the finish reason
+ * and structural validation.
  */
 const DRAFT_MAX_TOKENS = 2560;
 const DRAFT_MAX_SUMMARY_LENGTH = 600;
@@ -338,8 +416,6 @@ const DRAFT_MAX_GOAL_LENGTH = 200;
 const DRAFT_MAX_ITEM_LENGTH = 140;
 const DRAFT_MAX_CRITERIA_LENGTH = 160;
 const DRAFT_MAX_GAP_NOTE_LENGTH = 160;
-const DRAFT_MAX_DEFERRAL_REASON_LENGTH = 200;
-const DRAFT_MAX_DEFERRED = 5;
 
 /**
  * Workflow-authored constraints. Rendered in the review panel so the limits are
@@ -467,12 +543,10 @@ const readRiskTolerance = (
 	return { status: "provided", value: value as RiskTolerance };
 };
 
-/**
- * Converts the validated wire form into the tri-state model. A key that is
- * absent stays "unknown"; nothing is defaulted.
- */
+type WireField = { value: string; unconfirmed: boolean };
+
 const readReportedText = (
-	shared: Record<string, { value: string; unconfirmed: boolean }>,
+	shared: Record<string, WireField>,
 	key: string,
 ): ReportedField<string> => {
 	const entry = shared[key];
@@ -485,7 +559,7 @@ const readReportedText = (
 };
 
 const readReportedEnum = <T extends string>(
-	shared: Record<string, { value: string; unconfirmed: boolean }>,
+	shared: Record<string, WireField>,
 	key: string,
 ): ReportedField<T> => {
 	const entry = shared[key];
@@ -499,9 +573,7 @@ const readReportedEnum = <T extends string>(
 };
 
 const normalizeShared = (raw: unknown): SharedPilotContext => {
-	const shared = isRecord(raw)
-		? (raw as Record<string, { value: string; unconfirmed: boolean }>)
-		: {};
+	const shared = isRecord(raw) ? (raw as Record<string, WireField>) : {};
 
 	return {
 		objective: readReportedText(shared, "objective"),
@@ -524,6 +596,56 @@ const normalizeShared = (raw: unknown): SharedPilotContext => {
 		successCriteria: readReportedText(shared, "successCriteria"),
 		constraints: readReportedText(shared, "constraints"),
 	};
+};
+
+/**
+ * Profiles are matched to supplied application names case-insensitively and
+ * carry the canonical name from `apps`, so a renamed application cannot inherit
+ * another application's facts. Profiles with no matching application are
+ * rejected by the request validator before they reach this point.
+ */
+const normalizeApplicationProfiles = (
+	raw: unknown,
+	apps: string[],
+): ApplicationProfile[] => {
+	if (!Array.isArray(raw)) {
+		return [];
+	}
+
+	const byName = new Map<string, Record<string, WireField>>();
+	for (const entry of raw) {
+		if (!isRecord(entry) || typeof entry.name !== "string") {
+			continue;
+		}
+		const fields = isRecord(entry.fields)
+			? (entry.fields as Record<string, WireField>)
+			: {};
+		byName.set(entry.name.trim().toLowerCase(), fields);
+	}
+
+	const profiles: ApplicationProfile[] = [];
+	for (const app of apps) {
+		const fields = byName.get(app.toLowerCase());
+		if (!fields) {
+			continue;
+		}
+		profiles.push({
+			name: app,
+			pilotUserGroups: readReportedText(fields, "pilotUserGroups"),
+			authenticationMethods: readReportedText(fields, "authenticationMethods"),
+			ssoSupport: readReportedEnum<SsoSupport>(fields, "ssoSupport"),
+			proposedAccessMethod: readReportedEnum<ProposedAccessMethod>(
+				fields,
+				"proposedAccessMethod",
+			),
+			compatibility: readReportedEnum<Compatibility>(fields, "compatibility"),
+			networkAccessPaths: readReportedText(fields, "networkAccessPaths"),
+			networkRestrictions: readReportedText(fields, "networkRestrictions"),
+			owner: readReportedText(fields, "owner"),
+		});
+	}
+
+	return profiles;
 };
 
 /**
@@ -567,10 +689,16 @@ const validatePlanningContext = (payload: unknown): PlanningContext => {
 				? "input_fields_valid"
 				: "partial_context";
 
+	const apps = providedValue(fields.apps) ?? [];
+
 	return {
 		status,
 		fields,
 		shared: normalizeShared(input.shared),
+		applicationProfiles: normalizeApplicationProfiles(
+			input.applicationProfiles,
+			apps,
+		),
 		unknowns,
 	};
 };
@@ -672,7 +800,7 @@ const readApproval = (
 const DRAFT_JSON_SCHEMA: Record<string, unknown> = {
 	type: "object",
 	additionalProperties: false,
-	required: ["summary", "phases", "gaps", "deferred"],
+	required: ["summary", "phases", "gaps"],
 	properties: {
 		summary: { type: "string" },
 		phases: {
@@ -733,21 +861,6 @@ const DRAFT_JSON_SCHEMA: Record<string, unknown> = {
 				},
 			},
 		},
-		deferred: {
-			type: "array",
-			minItems: 0,
-			maxItems: DRAFT_MAX_DEFERRED,
-			items: {
-				type: "object",
-				additionalProperties: false,
-				required: ["app", "scope", "reason"],
-				properties: {
-					app: { type: "string" },
-					scope: { type: "string", enum: ["production_expansion"] },
-					reason: { type: "string" },
-				},
-			},
-		},
 	},
 };
 
@@ -767,16 +880,13 @@ type DraftRequest = {
  *
  * Only shared-context facts are sent as gap candidates. Per-application gaps are
  * computed by the workflow and never asked of the model, so the required set
- * stays bounded.
+ * stays bounded regardless of how many applications are supplied.
  */
 const buildDraftRequest = (
 	context: PlanningContext,
 	assessment: GapAssessment,
 ): DraftRequest => {
-	const sharedForModel: Record<
-		string,
-		{ value: string; unconfirmed: boolean }
-	> = {};
+	const sharedForModel: Record<string, WireField> = {};
 
 	for (const fact of GAP_FACTS) {
 		if (fact.read === null) {
@@ -792,12 +902,28 @@ const buildDraftRequest = (
 		};
 	}
 
+	const applicationsForModel = context.applicationProfiles.map((profile) => {
+		const fields: Record<string, WireField> = {};
+		for (const key of APPLICATION_FACT_KEYS) {
+			const field = profile[key] as ReportedField<string>;
+			if (field.status === "unknown") {
+				continue;
+			}
+			fields[key] = {
+				value: field.value,
+				unconfirmed: field.status === "unconfirmed",
+			};
+		}
+		return { name: profile.name, fields };
+	});
+
 	const supplied = {
 		orgName: providedValue(context.fields.orgName),
 		teamSize: providedValue(context.fields.teamSize),
 		apps: providedValue(context.fields.apps),
 		riskTolerance: providedValue(context.fields.riskTolerance),
 		shared: sharedForModel,
+		applications: applicationsForModel,
 	};
 
 	const requiredLabels = [...assessment.unknown, ...assessment.unconfirmed];
@@ -826,10 +952,8 @@ const buildDraftRequest = (
 					"Do not use vague criteria such as successful access tests, documented findings, or reviewable logs unless the criterion states what the artifact shows.",
 					"Record a gap only for the ids listed below, and only those. Do not record a gap for a value that was supplied.",
 					"Never name specific owners, dates, authentication capabilities, compliance requirements, or numeric targets.",
-					"Deferral means deferred from production expansion only. A deferred application may still appear in Discovery, isolated Pilot testing, and Validation.",
-					"If Legacy Reporting is supplied, it must be deferred from production expansion with a reason citing unverified authentication compatibility.",
 					"Do not claim that any application is ready for production expansion; all prerequisites are currently unverified.",
-					"Keep the summary under 60 words, each goal under 25 words, each activity, dependency, and risk under 12 words, each acceptance criterion under 20 words, and each unknown note under 15 words.",
+					"Keep the summary under 55 words, each goal under 18 words, each activity, dependency, and risk under 10 words, each acceptance criterion under 14 words, and each unknown note under 12 words.",
 					"Never claim production readiness or authorization.",
 				].join(" "),
 			},
@@ -1009,7 +1133,6 @@ const readBoundedList = (
  */
 const parseDraftBody = (
 	raw: unknown,
-	suppliedApps: string[],
 	assessment: GapAssessment,
 ): DraftParseResult => {
 	if (!isRecord(raw)) {
@@ -1217,128 +1340,89 @@ const parseDraftBody = (
 		return draftFailure("gaps", `missing required ids: ${shown}${extra}`);
 	}
 
-	if (raw.deferred === undefined) {
-		return draftFailure("deferred", "missing");
-	}
-	if (!Array.isArray(raw.deferred)) {
-		return draftFailure(
-			"deferred",
-			`expected array, received ${describeType(raw.deferred)}`,
-		);
-	}
-	if (raw.deferred.length > DRAFT_MAX_DEFERRED) {
-		return draftFailure(
-			"deferred",
-			`expected ${DRAFT_MAX_DEFERRED} entries or fewer, received ${raw.deferred.length}`,
-		);
-	}
-
-	const suppliedLower = suppliedApps.map((app) => app.toLowerCase());
-	// Workflow-authored deferral eligibility: Legacy Reporting, when supplied.
-	// The model may not classify any other application as deferred.
-	const eligibleDeferralLower = suppliedLower.filter(
-		(app) => app === LEGACY_REPORTING_APP.toLowerCase(),
-	);
-	const deferredLower = new Set<string>();
-	const deferred: DraftDeferral[] = [];
-
-	for (let index = 0; index < raw.deferred.length; index += 1) {
-		const entry = raw.deferred[index];
-		const deferralPath = `deferred[${index}]`;
-		if (!isRecord(entry)) {
-			return draftFailure(
-				deferralPath,
-				`expected object, received ${describeType(entry)}`,
-			);
-		}
-
-		const appResult = readBoundedString(
-			entry.app,
-			MAX_APP_NAME_LENGTH,
-			`${deferralPath}.app`,
-		);
-		if (!appResult.ok) {
-			return appResult;
-		}
-
-		if (entry.scope === undefined) {
-			return draftFailure(`${deferralPath}.scope`, "missing");
-		}
-		if (entry.scope !== "production_expansion") {
-			return draftFailure(
-				`${deferralPath}.scope`,
-				'expected "production_expansion"',
-			);
-		}
-
-		const reasonResult = readBoundedString(
-			entry.reason,
-			DRAFT_MAX_DEFERRAL_REASON_LENGTH,
-			`${deferralPath}.reason`,
-		);
-		if (!reasonResult.ok) {
-			return reasonResult;
-		}
-
-		const key = appResult.value.toLowerCase();
-		if (!eligibleDeferralLower.includes(key)) {
-			return draftFailure(
-				`${deferralPath}.app`,
-				"not an application this workflow defers",
-			);
-		}
-		if (deferredLower.has(key)) {
-			continue;
-		}
-		deferredLower.add(key);
-		deferred.push({
-			app: appResult.value,
-			scope: "production_expansion",
-			reason: reasonResult.value,
-		});
-	}
-
-	if (
-		suppliedLower.includes(LEGACY_REPORTING_APP.toLowerCase()) &&
-		!deferredLower.has(LEGACY_REPORTING_APP.toLowerCase())
-	) {
-		return draftFailure(
-			"deferred",
-			"missing required entry for Legacy Reporting",
-		);
-	}
-
 	return {
 		ok: true,
-		body: { summary: summaryResult.value, phases, gaps, deferred },
+		body: { summary: summaryResult.value, phases, gaps },
 	};
 };
 
 /**
- * Workflow-authored. Every supplied application is unresolved for production
- * expansion because its prerequisites are unverified. Legacy Reporting is
- * additionally deferred, but that does not make any other application ready.
- *
- * Name-based eligibility is unchanged in this increment; the compatibility-based
- * rule arrives with application profiles.
+ * Workflow-authored expansion eligibility, derived from reported data rather
+ * than from an application's name. No reported value ever yields "ready":
+ * user-reported compatibility is not independently verified evidence.
  */
-const buildAppStatus = (apps: string[]): DraftAppStatus[] =>
+const buildAppStatus = (
+	apps: string[],
+	profiles: ApplicationProfile[],
+): DraftAppStatus[] =>
 	apps.map((app) => {
-		const isLegacy = app.toLowerCase() === LEGACY_REPORTING_APP.toLowerCase();
+		const profile = findProfile(profiles, app);
+		if (!profile) {
+			return {
+				app,
+				productionExpansion: "unresolved",
+				basis: "No application profile supplied.",
+			};
+		}
+
+		const compatibility = profile.compatibility;
+		if (compatibility.status === "unknown") {
+			return {
+				app,
+				productionExpansion: "unresolved",
+				basis: "Compatibility with the proposed access method is not reported.",
+			};
+		}
+		if (compatibility.status === "unconfirmed") {
+			return {
+				app,
+				productionExpansion: "unresolved",
+				basis: "Compatibility is reported but not confirmed.",
+			};
+		}
+		if (compatibility.value === "incompatible") {
+			return {
+				app,
+				productionExpansion: "deferred",
+				basis: "Reported as incompatible with the proposed access method; verification required.",
+			};
+		}
+		if (compatibility.value === "requires_remediation") {
+			return {
+				app,
+				productionExpansion: "deferred",
+				basis: "Remediation required before production expansion.",
+			};
+		}
 		return {
 			app,
-			productionExpansion: isLegacy ? "deferred" : "unresolved",
-			basis: isLegacy
-				? "Authentication compatibility remains unverified."
-				: "Authentication methods, MFA coverage, and device compliance posture remain unverified.",
+			productionExpansion: "unresolved",
+			basis: "Compatibility is user-reported and not independently verified.",
 		};
 	});
 
-const buildDecisions = (assessment: GapAssessment): DraftDecision[] => {
+const buildDeferred = (appStatus: DraftAppStatus[]): DraftDeferral[] =>
+	appStatus
+		.filter((entry) => entry.productionExpansion === "deferred")
+		.map((entry) => ({
+			app: entry.app,
+			scope: "production_expansion" as const,
+			reason: entry.basis,
+		}));
+
+const buildDecisions = (
+	assessment: GapAssessment,
+	applicationGaps: ApplicationGap[],
+): DraftDecision[] => {
 	const unresolvedLabels = [
 		...assessment.unknown,
 		...assessment.unconfirmed,
 	].map((entry) => entry.label);
+	const applicationUnresolved = applicationGaps.reduce(
+		(total, gap) => total + gap.unknown.length + gap.unconfirmed.length,
+		0,
+	);
+
 	const shown = unresolvedLabels.slice(0, 4).join(", ");
 	const extra =
 		unresolvedLabels.length > 4
@@ -1346,8 +1430,8 @@ const buildDecisions = (assessment: GapAssessment): DraftDecision[] => {
 			: "";
 	const basis =
 		unresolvedLabels.length > 0
-			? `Unresolved: ${shown}${extra}.`
-			: "No prerequisite is established as verified.";
+			? `Unresolved shared facts: ${shown}${extra}. ${applicationUnresolved} application-level facts unresolved.`
+			: `No shared fact is established as verified. ${applicationUnresolved} application-level facts unresolved.`;
 
 	return [
 		{
@@ -1362,6 +1446,13 @@ const buildDecisions = (assessment: GapAssessment): DraftDecision[] => {
 			basis:
 				"Reported values are user-supplied and not independently verified.",
 			outcome: "no_production_authorization",
+		},
+		{
+			rule: "deferral_scope",
+			applies: true,
+			basis:
+				"Deferral restricts production expansion only; Discovery, isolated Pilot testing, and Validation remain available.",
+			outcome: "production_expansion_only",
 		},
 	];
 };
@@ -1436,9 +1527,12 @@ export class MyWorkflow extends WorkflowEntrypoint<
 					timeout: "90 seconds",
 				},
 				async () => {
-					const suppliedApps =
-						providedValue(result.context.fields.apps) ?? [];
+					const suppliedApps = providedValue(result.context.fields.apps) ?? [];
 					const assessment = assessGaps(result.context.shared);
+					const applicationGaps = assessApplicationGaps(
+						suppliedApps,
+						result.context.applicationProfiles,
+					);
 
 					const request = buildDraftRequest(result.context, assessment);
 					const response: unknown = await this.env.AI.run(
@@ -1453,17 +1547,18 @@ export class MyWorkflow extends WorkflowEntrypoint<
 						);
 					}
 
-					const parsed = parseDraftBody(
-						readDraftOutput(response),
-						suppliedApps,
-						assessment,
-					);
+					const parsed = parseDraftBody(readDraftOutput(response), assessment);
 					if (!parsed.ok) {
 						throw new Error(
 							`draft generation failed validation at ${parsed.path}: ${parsed.rule}`,
 						);
 					}
 					const body = parsed.body;
+
+					const appStatus = buildAppStatus(
+						suppliedApps,
+						result.context.applicationProfiles,
+					);
 
 					const reviewable = {
 						suppliedFacts: {
@@ -1474,15 +1569,17 @@ export class MyWorkflow extends WorkflowEntrypoint<
 								result.context.fields.riskTolerance,
 							),
 							shared: result.context.shared,
+							applicationProfiles: result.context.applicationProfiles,
 						},
 						gapAssessment: assessment,
-						appStatus: buildAppStatus(suppliedApps),
-						decisions: buildDecisions(assessment),
+						applicationGaps,
+						appStatus,
+						decisions: buildDecisions(assessment, applicationGaps),
 						constraints: [...DRAFT_CONSTRAINTS],
 						summary: body.summary,
 						phases: body.phases,
 						gaps: body.gaps,
-						deferred: body.deferred,
+						deferred: buildDeferred(appStatus),
 					};
 
 					const draftId = await computeDraftId(reviewable);
@@ -1538,6 +1635,21 @@ export class MyWorkflow extends WorkflowEntrypoint<
 		});
 		await notifyStep("wait for approval", "completed");
 
+		const approvalRecord = readApproval(
+			approval.payload,
+			draftStep.draft.draftId,
+		);
+
+		// Persist the decision so the report stays readable after a refresh.
+		// Idempotent, so it is safe to call outside step.do.
+		try {
+			const doId = this.env.WORKFLOW_STATUS.idFromName(instanceId);
+			const stub = this.env.WORKFLOW_STATUS.get(doId);
+			await stub.setApproval({ ...approvalRecord, recordedAt: Date.now() });
+		} catch {
+			// Silently fail; the instance output still carries the decision.
+		}
+
 		// Step 6: Final step
 		await notifyStep("final", "running");
 		await step.do("final", async () => {
@@ -1557,12 +1669,14 @@ export class MyWorkflow extends WorkflowEntrypoint<
 					: null,
 			fields: result.context.fields,
 			shared: result.context.shared,
+			applicationProfiles: result.context.applicationProfiles,
 			// Input-validation gaps: which supplied fields were missing or invalid.
 			unknowns: result.context.unknowns,
-			// Planning gaps: deterministic assessment of the shared context.
+			// Planning gaps: deterministic assessment of the supplied context.
 			gapAssessment: draftStep.draft.gapAssessment,
+			applicationGaps: draftStep.draft.applicationGaps,
 			draft: draftStep.draft,
-			approval: readApproval(approval.payload, draftStep.draft.draftId),
+			approval: approvalRecord,
 			plan: null,
 			planNote:
 				"A model-generated draft was produced and is recorded above. It is unverified, and no production plan exists. This approval does not authorize production changes.",

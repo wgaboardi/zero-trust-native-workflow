@@ -15,6 +15,16 @@
 		"enabled": true
 	},
 	/**
+	 * Access enforcement for /api/* and /ws.
+	 * "on" fails closed: every protected route requires a verified Cloudflare
+	 * Access assertion. Set "off" only in local development via .dev.vars.
+	 */
+	"vars": {
+		"ACCESS_ENFORCEMENT": "on",
+		"ACCESS_TEAM_DOMAIN": "",
+		"ACCESS_AUD": ""
+	},
+	/**
 	 * Workers AI
 	 * https://developers.cloudflare.com/workers-ai/
 	 */
@@ -35,7 +45,8 @@
 	],
 	/**
 	 * Durable Objects
-	 * Used for WebSocket state management and real-time updates
+	 * WORKFLOW_STATUS holds workflow progress, the draft and the review decision.
+	 * CHAT_SESSION holds bounded conversation history for the planning assistant.
 	 * https://developers.cloudflare.com/durable-objects/
 	 */
 	"durable_objects": {
@@ -43,17 +54,25 @@
 			{
 				"name": "WORKFLOW_STATUS",
 				"class_name": "WorkflowStatusDO"
+			},
+			{
+				"name": "CHAT_SESSION",
+				"class_name": "ChatSessionDO"
 			}
 		]
 	},
 	/**
 	 * Migrations
-	 * Required for Durable Objects
+	 * Required for Durable Objects. v1 is unchanged; v2 adds ChatSessionDO.
 	 */
 	"migrations": [
 		{
 			"tag": "v1",
 			"new_sqlite_classes": ["WorkflowStatusDO"]
+		},
+		{
+			"tag": "v2",
+			"new_sqlite_classes": ["ChatSessionDO"]
 		}
 	],
 	"upload_source_maps": true

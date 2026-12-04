@@ -5,6 +5,7 @@ import type {
 	StepStatus,
 	WorkflowDraft,
 } from "../types";
+import { APPLICATION_FACT_LABELS } from "../types";
 
 // Layout constants
 const NODE_HEIGHT = 48;
@@ -91,6 +92,8 @@ export function WorkflowDiagram({
 }: WorkflowDiagramProps) {
 	const containerRef = useRef<HTMLDivElement>(null);
 	const [containerWidth, setContainerWidth] = useState(400);
+	const [submitting, setSubmitting] = useState<"approve" | "reject" | null>(null);
+	const [approvalError, setApprovalError] = useState<string | null>(null);
 
 	// Measure container width and update on resize
 	useEffect(() => {
@@ -105,15 +108,21 @@ export function WorkflowDiagram({
 		return () => window.removeEventListener("resize", updateWidth);
 	}, []);
 
-	const handleApprove = async (approved: boolean) => {
-		if (!instanceId) return;
+	const handleDecision = async (approved: boolean) => {
+		if (!instanceId || submitting) return;
 
 		// An approval must name the draft the user actually saw.
 		const draftId = draft?.draftId ?? null;
-		if (!draftId) return;
+		if (!draftId) {
+			setApprovalError("The draft identity is missing. Reload before deciding.");
+			return;
+		}
+
+		setSubmitting(approved ? "approve" : "reject");
+		setApprovalError(null);
 
 		try {
-			await fetch(`/api/workflow/event/${instanceId}`, {
+			const response = await fetch(`/api/workflow/event/${instanceId}`, {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({
@@ -122,8 +131,23 @@ export function WorkflowDiagram({
 					draftId,
 				}),
 			});
+
+			if (!response.ok) {
+				const failure = (await response.json().catch(() => null)) as {
+					error?: unknown;
+				} | null;
+				setApprovalError(
+					failure && typeof failure.error === "string"
+						? `Decision was not delivered: ${failure.error}`
+						: "Decision was not delivered. Try again.",
+				);
+				setSubmitting(null);
+			}
 		} catch {
-			// Silently fail - workflow will timeout if event not received
+			setApprovalError(
+				"Decision was not delivered. Check your connection and try again.",
+			);
+			setSubmitting(null);
 		}
 	};
 
@@ -136,6 +160,7 @@ export function WorkflowDiagram({
 		string,
 		ReportedField<string> | undefined
 	>;
+	const profiles = draft?.suppliedFacts.applicationProfiles ?? [];
 
 	const { nodes, edges, totalHeight } = useMemo(() => {
 		const nodes: Array<{
@@ -213,9 +238,9 @@ export function WorkflowDiagram({
 							Review the draft
 						</h2>
 						<p className="text-xs text-neutral-600 dark:text-neutral-400">
-							Model-generated and unverified. Approving records your decision
-							for this demonstration only; it does not authorize any production
-							change.
+							Model-generated and unverified. Approving or rejecting records your
+							decision for this demonstration only; neither authorizes any
+							production change.
 						</p>
 					</div>
 
@@ -265,6 +290,40 @@ export function WorkflowDiagram({
 										))}
 									</ul>
 								</div>
+
+								{profiles.length > 0 ? (
+									<div className="flex flex-col gap-2">
+										<span className={sectionLabelClassName}>
+											Application profiles
+										</span>
+										{profiles.map((profile) => (
+											<div
+												key={profile.name}
+												className="flex flex-col gap-1 rounded-lg bg-black/[0.02] p-2 dark:bg-white/[0.03]"
+											>
+												<span className="text-xs font-semibold text-neutral-900 dark:text-neutral-100">
+													{profile.name}
+												</span>
+												<ul className="flex flex-col gap-0.5 text-xs text-neutral-600 dark:text-neutral-400">
+													{(
+														Object.keys(
+															APPLICATION_FACT_LABELS,
+														) as Array<keyof typeof APPLICATION_FACT_LABELS>
+													).map((key) => (
+														<li key={key}>
+															<span className="font-medium text-neutral-800 dark:text-neutral-200">
+																{APPLICATION_FACT_LABELS[key]}:
+															</span>{" "}
+															{formatSharedField(
+																profile[key] as ReportedField<string>,
+															)}
+														</li>
+													))}
+												</ul>
+											</div>
+										))}
+									</div>
+								) : null}
 
 								{draft.gapAssessment &&
 								draft.gapAssessment.reported.length > 0 ? (
@@ -354,28 +413,13 @@ export function WorkflowDiagram({
 									</span>
 									<ul className="flex flex-col gap-1">
 										{draft.gaps.map((gap) => (
-											<li
-												key={gap.fact}
-												className="flex flex-col gap-0.5"
-											>
-												<span className="text-xs text-neutral-600 dark:text-neutral-400">
-													<span className="font-medium text-neutral-800 dark:text-neutral-200">
-														{gap.label}:
-													</span>{" "}
-													{gap.status === "unconfirmed" ? (
-														<>
-															{gap.value} — User-reported, confirmation
-															pending
-														</>
-													) : (
-														<>No value supplied</>
-													)}
-												</span>
-												{gap.status === "unknown" ? (
-													<span className="text-[11px] text-neutral-500 dark:text-neutral-500">
-														{gap.note}
-													</span>
-												) : null}
+											<li key={gap.fact} className="text-xs text-neutral-600 dark:text-neutral-400">
+												<span className="font-medium text-neutral-800 dark:text-neutral-200">
+													{gap.label}:
+												</span>{" "}
+												{gap.status === "unconfirmed"
+													? `${gap.value ?? ""} — User-reported, confirmation pending`
+													: "No value supplied."}
 											</li>
 										))}
 									</ul>
@@ -400,13 +444,30 @@ export function WorkflowDiagram({
 								<span className="font-mono text-[10px] text-neutral-400 dark:text-neutral-500">
 									draft {draftId}
 								</span>
-								<button
-									onClick={() => handleApprove(true)}
-									disabled={!draftId}
-									className="w-full rounded-lg bg-neutral-900 px-4 py-2 text-xs font-medium text-white transition-all hover:bg-neutral-700 disabled:cursor-not-allowed disabled:opacity-40 dark:bg-neutral-700 sm:w-auto sm:self-start"
-								>
-									Approve
-								</button>
+								{approvalError ? (
+									<p
+										role="alert"
+										className="text-xs text-red-600 dark:text-red-400"
+									>
+										{approvalError}
+									</p>
+								) : null}
+								<div className="flex flex-wrap gap-2">
+									<button
+										onClick={() => void handleDecision(true)}
+										disabled={!draftId || submitting !== null}
+										className="rounded-lg bg-neutral-900 px-4 py-2 text-xs font-medium text-white transition-all hover:bg-neutral-700 disabled:cursor-not-allowed disabled:opacity-40 dark:bg-neutral-700"
+									>
+										{submitting === "approve" ? "Approving…" : "Approve"}
+									</button>
+									<button
+										onClick={() => void handleDecision(false)}
+										disabled={!draftId || submitting !== null}
+										className="rounded-lg px-4 py-2 text-xs font-medium text-neutral-700 ring-1 ring-black/10 transition-all hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:text-neutral-200 dark:ring-white/10 dark:hover:bg-white/5"
+									>
+										{submitting === "reject" ? "Rejecting…" : "Reject"}
+									</button>
+								</div>
 							</div>
 						</>
 					) : (
