@@ -1,9 +1,39 @@
 import { DurableObject } from "cloudflare:workers";
 
 type StoredDraft = {
+	suppliedFacts: {
+		orgName: string | null;
+		teamSize: number | null;
+		apps: string[] | null;
+		riskTolerance: "low" | "medium" | "high" | null;
+	};
+	appStatus: Array<{
+		app: string;
+		productionExpansion: "unresolved" | "deferred";
+		basis: string;
+	}>;
+	decisions: Array<{
+		rule: string;
+		applies: boolean;
+		basis: string;
+		outcome: string;
+	}>;
+	constraints: string[];
 	summary: string;
-	phases: Array<{ title: string; detail: string }>;
+	phases: Array<{
+		title: string;
+		goal: string;
+		activities: string[];
+		dependencies: string[];
+		risks: string[];
+		acceptanceCriteria: string[];
+	}>;
 	gaps: Array<{ fact: string; label: string; note: string }>;
+	deferred: Array<{
+		app: string;
+		scope: "production_expansion";
+		reason: string;
+	}>;
 	draftId: string;
 	model: string;
 	scope: "demo-only";
