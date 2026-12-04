@@ -1,5 +1,10 @@
 import { useMemo, useRef, useState, useEffect } from "react";
-import type { StepDefinition, StepStatus, WorkflowDraft } from "../types";
+import type {
+	ReportedField,
+	StepDefinition,
+	StepStatus,
+	WorkflowDraft,
+} from "../types";
 
 // Layout constants
 const NODE_HEIGHT = 48;
@@ -24,6 +29,33 @@ interface NodePosition {
 
 const sectionLabelClassName =
 	"text-[10px] font-semibold uppercase tracking-wide text-neutral-500 dark:text-neutral-400";
+
+const SHARED_ROWS: Array<{ key: string; label: string }> = [
+	{ key: "objective", label: "Objective" },
+	{ key: "scope", label: "Scope" },
+	{ key: "identityProvider", label: "Identity provider" },
+	{ key: "mfaCoverage", label: "MFA coverage" },
+	{ key: "deviceComplianceCoverage", label: "Device compliance coverage" },
+	{ key: "isolatedTestEnvironment", label: "Isolated test environment" },
+	{ key: "syntheticIdentitiesAndData", label: "Synthetic identities and data" },
+	{ key: "proposedTimeline", label: "Proposed timeline" },
+	{ key: "successCriteria", label: "Success criteria" },
+	{ key: "constraints", label: "Additional constraints" },
+];
+
+/**
+ * Renders a tri-state field. Drafts generated before the shared-context
+ * increment have no `shared` object at all, so an absent field reads as
+ * "not supplied" rather than throwing.
+ */
+function formatSharedField(field: ReportedField<string> | undefined): string {
+	if (!field || field.status === "unknown") {
+		return "not supplied";
+	}
+	return field.status === "unconfirmed"
+		? `${field.value} (unconfirmed)`
+		: field.value;
+}
 
 function DraftList({ label, items }: { label: string; items: string[] }) {
 	if (items.length === 0) {
@@ -100,6 +132,10 @@ export function WorkflowDiagram({
 		approvalStep !== undefined &&
 		(stepStatuses[approvalStep.name] ?? "pending") === "waiting";
 	const draftId = draft?.draftId ?? null;
+	const sharedFields = (draft?.suppliedFacts.shared ?? {}) as Record<
+		string,
+		ReportedField<string> | undefined
+	>;
 
 	const { nodes, edges, totalHeight } = useMemo(() => {
 		const nodes: Array<{
@@ -214,6 +250,41 @@ export function WorkflowDiagram({
 									</ul>
 								</div>
 
+								<div className="flex flex-col gap-1">
+									<span className={sectionLabelClassName}>
+										Shared pilot context
+									</span>
+									<ul className="flex flex-col gap-0.5 text-xs text-neutral-600 dark:text-neutral-400">
+										{SHARED_ROWS.map((row) => (
+											<li key={row.key}>
+												<span className="font-medium text-neutral-800 dark:text-neutral-200">
+													{row.label}:
+												</span>{" "}
+												{formatSharedField(sharedFields[row.key])}
+											</li>
+										))}
+									</ul>
+								</div>
+
+								{draft.gapAssessment &&
+								draft.gapAssessment.reported.length > 0 ? (
+									<div className="flex flex-col gap-1">
+										<span className={sectionLabelClassName}>
+											Reported (user-reported, unverified)
+										</span>
+										<ul className="flex flex-col gap-0.5 text-xs text-neutral-600 dark:text-neutral-400">
+											{draft.gapAssessment.reported.map((entry) => (
+												<li key={entry.fact}>
+													<span className="font-medium text-neutral-800 dark:text-neutral-200">
+														{entry.label}:
+													</span>{" "}
+													{entry.value}
+												</li>
+											))}
+										</ul>
+									</div>
+								) : null}
+
 								<div className="flex flex-col gap-2">
 									<span className={sectionLabelClassName}>
 										Proposed phases
@@ -293,6 +364,11 @@ export function WorkflowDiagram({
 													{gap.label}:
 												</span>{" "}
 												{gap.note}
+												{gap.status === "unconfirmed" ? (
+													<span className="ml-1 rounded bg-yellow-500/10 px-1 py-0.5 text-[10px] font-medium text-yellow-700 dark:bg-yellow-500/20 dark:text-yellow-400">
+														unconfirmed
+													</span>
+												) : null}
 											</li>
 										))}
 									</ul>
