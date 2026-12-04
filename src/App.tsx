@@ -5,9 +5,20 @@ import { BackgroundDots } from "./components/BackgroundDots";
 import { useWorkflowWebSocket } from "./hooks/useWorkflowWebSocket";
 import { WORKFLOW_STEPS } from "./types";
 
+const inputClassName =
+	"w-full rounded-lg bg-white/70 dark:bg-neutral-900/70 ring-1 ring-black/5 dark:ring-white/10 px-3 py-2 text-sm text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 focus:outline-none focus:ring-2 focus:ring-blue-400/40";
+
+const labelClassName =
+	"flex flex-col gap-1 text-xs font-medium text-neutral-600 dark:text-neutral-400";
+
 function App() {
 	const [instanceId, setInstanceId] = useState<string | null>(null);
 	const [isStarting, setIsStarting] = useState(false);
+	const [orgName, setOrgName] = useState("");
+	const [teamSize, setTeamSize] = useState("");
+	const [apps, setApps] = useState("");
+	const [riskTolerance, setRiskTolerance] = useState("");
+	const [formError, setFormError] = useState<string | null>(null);
 	const workflowState = useWorkflowWebSocket(instanceId);
 
 	useEffect(() => {
@@ -30,20 +41,67 @@ function App() {
 
 	const handleStartWorkflow = async () => {
 		setIsStarting(true);
+		setFormError(null);
+
+		const body: {
+			orgName?: string;
+			teamSize?: number;
+			apps?: string[];
+			riskTolerance?: "low" | "medium" | "high";
+		} = {};
+
+		const trimmedOrgName = orgName.trim();
+		if (trimmedOrgName !== "") {
+			body.orgName = trimmedOrgName;
+		}
+
+		const trimmedTeamSize = teamSize.trim();
+		if (trimmedTeamSize !== "") {
+			const parsedTeamSize = Number(trimmedTeamSize);
+			if (!Number.isInteger(parsedTeamSize)) {
+				setFormError("Team size must be a whole number.");
+				setIsStarting(false);
+				return;
+			}
+			body.teamSize = parsedTeamSize;
+		}
+
+		const appNames = apps
+			.split("\n")
+			.map((line) => line.trim())
+			.filter((line) => line !== "");
+		if (appNames.length > 0) {
+			body.apps = appNames;
+		}
+
+		if (riskTolerance !== "") {
+			body.riskTolerance = riskTolerance as "low" | "medium" | "high";
+		}
 
 		try {
 			const response = await fetch("/api/workflow/start", {
 				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify(body),
 			});
 
 			if (!response.ok) {
-				throw new Error("Failed to start workflow");
+				const failure = (await response.json().catch(() => null)) as {
+					reason?: unknown;
+				} | null;
+				setFormError(
+					failure && typeof failure.reason === "string"
+						? failure.reason
+						: "Failed to start workflow. Please try again.",
+				);
+				setIsStarting(false);
+				return;
 			}
 
 			const data = await response.json();
 			setInstanceId(data.instanceId);
 		} catch {
-			alert("Failed to start workflow. Please try again.");
+			setFormError("Failed to start workflow. Please try again.");
 			setIsStarting(false);
 		}
 	};
@@ -90,6 +148,77 @@ function App() {
 					</a>
 				</div>
 			</header>
+
+			{/* Planning context - optional inputs sent to the Workflow */}
+			<section className="px-6 pb-4 relative z-10">
+				<div className="mx-auto max-w-3xl backdrop-blur-xl bg-white/60 dark:bg-neutral-900/60 ring-1 ring-black/5 dark:ring-white/10 rounded-xl p-4 flex flex-col gap-3">
+					<div className="flex flex-col gap-0.5">
+						<h2 className="text-sm font-medium text-neutral-900 dark:text-neutral-100">
+							Planning context
+						</h2>
+						<p className="text-xs text-neutral-500 dark:text-neutral-400">
+							All fields are optional. Blank fields are omitted from the
+							request and reported as unknowns by the workflow.
+						</p>
+					</div>
+
+					<div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+						<label className={labelClassName}>
+							Organization name
+							<input
+								type="text"
+								value={orgName}
+								onChange={(event) => setOrgName(event.target.value)}
+								placeholder="Optional"
+								className={inputClassName}
+							/>
+						</label>
+
+						<label className={labelClassName}>
+							Team size
+							<input
+								type="text"
+								inputMode="numeric"
+								value={teamSize}
+								onChange={(event) => setTeamSize(event.target.value)}
+								placeholder="Optional"
+								className={inputClassName}
+							/>
+						</label>
+					</div>
+
+					<label className={labelClassName}>
+						Applications (one per line)
+						<textarea
+							rows={3}
+							value={apps}
+							onChange={(event) => setApps(event.target.value)}
+							placeholder="Optional"
+							className={inputClassName}
+						/>
+					</label>
+
+					<label className={labelClassName}>
+						Risk tolerance
+						<select
+							value={riskTolerance}
+							onChange={(event) => setRiskTolerance(event.target.value)}
+							className={inputClassName}
+						>
+							<option value="">Not specified</option>
+							<option value="low">Low</option>
+							<option value="medium">Medium</option>
+							<option value="high">High</option>
+						</select>
+					</label>
+
+					{formError ? (
+						<p role="alert" className="text-xs text-red-600 dark:text-red-400">
+							{formError}
+						</p>
+					) : null}
+				</div>
+			</section>
 
 			{/* Main content - unified canvas */}
 			<main className="flex-1 flex flex-col lg:flex-row overflow-hidden relative z-10">
