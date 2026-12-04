@@ -269,16 +269,14 @@ export function WorkflowDiagram({
 								{draft.gapAssessment &&
 								draft.gapAssessment.reported.length > 0 ? (
 									<div className="flex flex-col gap-1">
-										<span className={sectionLabelClassName}>
-											Reported (user-reported, unverified)
-										</span>
+										<span className={sectionLabelClassName}>Reported</span>
 										<ul className="flex flex-col gap-0.5 text-xs text-neutral-600 dark:text-neutral-400">
 											{draft.gapAssessment.reported.map((entry) => (
 												<li key={entry.fact}>
 													<span className="font-medium text-neutral-800 dark:text-neutral-200">
 														{entry.label}:
 													</span>{" "}
-													{entry.value}
+													{entry.value} — User-reported, unverified
 												</li>
 											))}
 										</ul>
@@ -354,19 +352,28 @@ export function WorkflowDiagram({
 									<span className={sectionLabelClassName}>
 										Not established
 									</span>
-									<ul className="flex flex-col gap-0.5">
+									<ul className="flex flex-col gap-1">
 										{draft.gaps.map((gap) => (
 											<li
 												key={gap.fact}
-												className="text-xs text-neutral-600 dark:text-neutral-400"
+												className="flex flex-col gap-0.5"
 											>
-												<span className="font-medium text-neutral-800 dark:text-neutral-200">
-													{gap.label}:
-												</span>{" "}
-												{gap.note}
-												{gap.status === "unconfirmed" ? (
-													<span className="ml-1 rounded bg-yellow-500/10 px-1 py-0.5 text-[10px] font-medium text-yellow-700 dark:bg-yellow-500/20 dark:text-yellow-400">
-														unconfirmed
+												<span className="text-xs text-neutral-600 dark:text-neutral-400">
+													<span className="font-medium text-neutral-800 dark:text-neutral-200">
+														{gap.label}:
+													</span>{" "}
+													{gap.status === "unconfirmed" ? (
+														<>
+															{gap.value} — User-reported, confirmation
+															pending
+														</>
+													) : (
+														<>No value supplied</>
+													)}
+												</span>
+												{gap.status === "unknown" ? (
+													<span className="text-[11px] text-neutral-500 dark:text-neutral-500">
+														{gap.note}
 													</span>
 												) : null}
 											</li>
