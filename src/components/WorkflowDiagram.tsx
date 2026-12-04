@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState, useEffect } from "react";
-import type { StepDefinition, StepStatus } from "../types";
+import type { StepDefinition, StepStatus, WorkflowDraft } from "../types";
 
 // Layout constants
 const NODE_HEIGHT = 48;
@@ -14,6 +14,7 @@ interface WorkflowDiagramProps {
 	workflowStatus: "idle" | "running" | "completed" | "error";
 	onStartWorkflow: () => void;
 	isStarting: boolean;
+	draft: WorkflowDraft | null;
 }
 
 interface NodePosition {
@@ -29,6 +30,7 @@ export function WorkflowDiagram({
 	workflowStatus,
 	onStartWorkflow,
 	isStarting,
+	draft,
 }: WorkflowDiagramProps) {
 	const containerRef = useRef<HTMLDivElement>(null);
 	const [containerWidth, setContainerWidth] = useState(400);
@@ -49,6 +51,10 @@ export function WorkflowDiagram({
 	const handleApprove = async (approved: boolean) => {
 		if (!instanceId) return;
 
+		// An approval must name the draft the user actually saw.
+		const draftId = draft?.draftId ?? null;
+		if (!draftId) return;
+
 		try {
 			await fetch(`/api/workflow/event/${instanceId}`, {
 				method: "POST",
@@ -56,12 +62,19 @@ export function WorkflowDiagram({
 				body: JSON.stringify({
 					approved,
 					comment: approved ? "Approved via UI" : "Rejected via UI",
+					draftId,
 				}),
 			});
 		} catch {
 			// Silently fail - workflow will timeout if event not received
 		}
 	};
+
+	const approvalStep = steps.find((step) => step.id === "wait-for-approval");
+	const showApprovalPanel =
+		approvalStep !== undefined &&
+		(stepStatuses[approvalStep.name] ?? "pending") === "waiting";
+	const draftId = draft?.draftId ?? null;
 
 	const { nodes, edges, totalHeight } = useMemo(() => {
 		const nodes: Array<{
@@ -130,7 +143,90 @@ export function WorkflowDiagram({
 	}, [steps, containerWidth]);
 
 	return (
-		<div className="relative overflow-auto h-full">
+		<div className="h-full overflow-auto">
+			{/* Draft review - normal document flow, above the diagram */}
+			{showApprovalPanel ? (
+				<section className="mx-auto mb-4 flex w-full max-w-[600px] flex-col gap-3 rounded-2xl bg-white/90 p-4 shadow-float ring-1 ring-black/10 backdrop-blur-xl dark:bg-neutral-900/90 dark:ring-white/10">
+					<div className="flex flex-col gap-1">
+						<h2 className="text-sm font-semibold text-neutral-900 dark:text-neutral-100">
+							Review the draft
+						</h2>
+						<p className="text-xs text-neutral-600 dark:text-neutral-400">
+							Model-generated and unverified. Approving records your decision
+							for this demonstration only; it does not authorize any production
+							change.
+						</p>
+					</div>
+
+					{draft ? (
+						<>
+							<div className="flex max-h-[45vh] flex-col gap-3 overflow-y-auto pr-1">
+								<p className="text-sm text-neutral-900 dark:text-neutral-100">
+									{draft.summary}
+								</p>
+
+								<div className="flex flex-col gap-1.5">
+									<span className="text-xs font-semibold uppercase tracking-wide text-neutral-500 dark:text-neutral-400">
+										Proposed phases
+									</span>
+									<ol className="flex flex-col gap-1.5">
+										{draft.phases.map((phase, index) => (
+											<li
+												key={`${phase.title}-${index}`}
+												className="text-xs text-neutral-700 dark:text-neutral-300"
+											>
+												<span className="font-medium text-neutral-900 dark:text-neutral-100">
+													{index + 1}. {phase.title}
+												</span>
+												<span className="block text-neutral-600 dark:text-neutral-400">
+													{phase.detail}
+												</span>
+											</li>
+										))}
+									</ol>
+								</div>
+
+								<div className="flex flex-col gap-1.5">
+									<span className="text-xs font-semibold uppercase tracking-wide text-neutral-500 dark:text-neutral-400">
+										Not established
+									</span>
+									<ul className="flex flex-col gap-1">
+										{draft.gaps.map((gap) => (
+											<li
+												key={gap.fact}
+												className="text-xs text-neutral-600 dark:text-neutral-400"
+											>
+												<span className="font-medium text-neutral-800 dark:text-neutral-200">
+													{gap.label}:
+												</span>{" "}
+												{gap.note}
+											</li>
+										))}
+									</ul>
+								</div>
+							</div>
+
+							<div className="flex flex-col gap-2 border-t border-black/5 pt-3 dark:border-white/10">
+								<span className="font-mono text-[10px] text-neutral-400 dark:text-neutral-500">
+									draft {draftId}
+								</span>
+								<button
+									onClick={() => handleApprove(true)}
+									disabled={!draftId}
+									className="w-full rounded-lg bg-neutral-900 px-4 py-2 text-xs font-medium text-white transition-all hover:bg-neutral-700 disabled:cursor-not-allowed disabled:opacity-40 dark:bg-neutral-700 sm:w-auto sm:self-start"
+								>
+									Approve
+								</button>
+							</div>
+						</>
+					) : (
+						<p className="text-xs text-neutral-500 dark:text-neutral-400">
+							Waiting for the draft to arrive.
+						</p>
+					)}
+				</section>
+			) : null}
+
 			{/* Diagram content */}
 			<div
 				ref={containerRef}
@@ -257,7 +353,9 @@ export function WorkflowDiagram({
 											? "bg-yellow-500/5 dark:bg-yellow-500/10 ring-yellow-400/40 dark:ring-yellow-500/40"
 											: status === "completed"
 												? "bg-white/60 dark:bg-neutral-900/60 ring-green-400/30 dark:ring-green-500/30"
-												: "bg-white/60 dark:bg-neutral-900/60 ring-black/5 dark:ring-white/10"
+												: status === "error"
+													? "bg-red-500/5 dark:bg-red-500/10 ring-red-400/40 dark:ring-red-500/40"
+													: "bg-white/60 dark:bg-neutral-900/60 ring-black/5 dark:ring-white/10"
 								}`}
 							>
 								<div className="flex items-center gap-2">
@@ -270,7 +368,9 @@ export function WorkflowDiagram({
 													? "bg-yellow-500/10 dark:bg-yellow-500/20 text-yellow-700 dark:text-yellow-400"
 													: status === "running"
 														? "bg-blue-500/10 dark:bg-blue-500/20 text-blue-700 dark:text-blue-400"
-														: "bg-neutral-500/10 dark:bg-neutral-500/20 text-neutral-600 dark:text-neutral-300"
+														: status === "error"
+															? "bg-red-500/10 dark:bg-red-500/20 text-red-700 dark:text-red-400"
+															: "bg-neutral-500/10 dark:bg-neutral-500/20 text-neutral-600 dark:text-neutral-300"
 										}`}
 									>
 										{status === "completed" ? (
@@ -321,6 +421,20 @@ export function WorkflowDiagram({
 													d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
 												/>
 											</svg>
+										) : status === "error" ? (
+											<svg
+												className="w-3.5 h-3.5"
+												fill="none"
+												stroke="currentColor"
+												viewBox="0 0 24 24"
+											>
+												<path
+													strokeLinecap="round"
+													strokeLinejoin="round"
+													strokeWidth={2}
+													d="M6 18L18 6M6 6l12 12"
+												/>
+											</svg>
 										) : (
 											<svg
 												className="w-3.5 h-3.5"
@@ -346,40 +460,6 @@ export function WorkflowDiagram({
 							</div>
 						</div>
 					);
-				})}
-
-				{nodes.map((node) => {
-					if (node.type === "step") {
-						const step = node.step!;
-						const status = stepStatuses[step.name] || "pending";
-						const showApprovalButton =
-							status === "waiting" && step.id === "wait-for-approval";
-
-						if (showApprovalButton) {
-							return (
-								<div
-									key={`approval-${node.id}`}
-									className="absolute animate-in fade-in slide-in-from-top-2 duration-300"
-									style={{
-										left: node.position.x,
-										top: node.position.y + NODE_HEIGHT / 2 + 12,
-										transform: "translateX(-50%)",
-										zIndex: 100,
-									}}
-								>
-									<div className="absolute left-1/2 -translate-x-1/2 -top-[5px] w-3 h-3 backdrop-blur-xl bg-neutral-900/90 dark:bg-neutral-700/90 rotate-45" />
-
-									<button
-										onClick={() => handleApprove(true)}
-										className="relative px-4 py-2 backdrop-blur-xl bg-neutral-900/90 dark:bg-neutral-700/90 hover:bg-neutral-700 text-white text-xs font-medium rounded-lg transition-all shadow-xl whitespace-nowrap"
-									>
-										Approve
-									</button>
-								</div>
-							);
-						}
-					}
-					return null;
 				})}
 			</div>
 		</div>
