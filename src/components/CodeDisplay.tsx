@@ -1,5 +1,8 @@
 import { WORKFLOW_STEPS } from "../types";
 import type { JSX } from "react";
+// Imported as text at build time, so the panel always shows the deployed source.
+// This bundles the file's characters, not the Workflow itself.
+import workflowSource from "../../worker/workflow.ts?raw";
 
 interface CodeDisplayProps {
 	currentStep: string | null;
@@ -7,32 +10,6 @@ interface CodeDisplayProps {
 	onStartWorkflow: () => void;
 	isStarting: boolean;
 }
-
-// The workflow code to display (simplified for illustration)
-const WORKFLOW_CODE = `export class MyWorkflow extends WorkflowEntrypoint<Env> {
-  async run(event: WorkflowEvent, step: WorkflowStep) {
-    // Step 1: Process some data
-    const result = await step.do('process data', async () => {
-      await new Promise(resolve => setTimeout(resolve, 1000));
-      return { processed: true, timestamp: Date.now() };
-    });
-
-    // Step 2: Wait 2 seconds
-    await step.sleep('wait 2 seconds', '2 seconds');
-
-    // Step 3: Wait for user approval
-    const approval = await step.waitForEvent('wait for approval', {
-      type: 'user-approval',
-      timeout: '60 minutes'
-    });
-
-    // Step 4: Final step
-    await step.do('final', async () => {
-      console.log('Results:', { result, approval: approval.payload });
-      await new Promise(resolve => setTimeout(resolve, 1000));
-    });
-  }
-}`;
 
 // Simple syntax highlighting
 function highlightSyntax(line: string): JSX.Element {
@@ -45,7 +22,7 @@ function highlightSyntax(line: string): JSX.Element {
 
 	// Split by tokens and wrap with appropriate colors
 	const tokens = line.split(
-		/(\b(?:export|class|extends|async|await|const|return|new|Promise)\b|'[^']*'|"[^"]*"|\b\d+\b)/g,
+		/(\b(?:export|class|extends|async|await|const|return|new|Promise|import|from|type|interface|if|typeof|as)\b|'[^']*'|"[^"]*"|\b\d+\b)/g,
 	);
 
 	return (
@@ -55,7 +32,7 @@ function highlightSyntax(line: string): JSX.Element {
 
 				// Keywords
 				if (
-					/^(export|class|extends|async|await|const|return|new|Promise)$/.test(
+					/^(export|class|extends|async|await|const|return|new|Promise|import|from|type|interface|if|typeof|as)$/.test(
 						token,
 					)
 				) {
@@ -88,17 +65,50 @@ function highlightSyntax(line: string): JSX.Element {
 	);
 }
 
+/**
+ * Finds the source lines belonging to a step.
+ *
+ * Derived from the text itself rather than hardcoded line numbers, so the
+ * highlight follows edits to workflow.ts. Each step name appears first in its
+ * opening notifyStep call and last in its closing one, which brackets the block.
+ */
+function findStepRange(
+	lines: string[],
+	stepName: string,
+): [number, number] | null {
+	const needle = `"${stepName}"`;
+	let first = -1;
+	let last = -1;
+
+	for (let i = 0; i < lines.length; i += 1) {
+		if (lines[i].includes(needle)) {
+			if (first === -1) {
+				first = i;
+			}
+			last = i;
+		}
+	}
+
+	if (first === -1) {
+		return null;
+	}
+
+	return [first + 1, last + 1];
+}
+
 export function CodeDisplay({
 	currentStep,
 	workflowStatus,
 	onStartWorkflow,
 	isStarting,
 }: CodeDisplayProps) {
-	const lines = WORKFLOW_CODE.split("\n");
+	const lines = workflowSource.split("\n");
 
 	// Find the line range for the current step
 	const currentStepDef = WORKFLOW_STEPS.find((s) => s.name === currentStep);
-	const highlightRange = currentStepDef?.lineRange;
+	const highlightRange = currentStepDef
+		? findStepRange(lines, currentStepDef.name)
+		: null;
 	const isIdle = workflowStatus === "idle" && !isStarting;
 
 	return (
