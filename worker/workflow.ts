@@ -415,11 +415,7 @@ type DraftRequest = {
 	temperature: number;
 	response_format: {
 		type: "json_schema";
-		json_schema: {
-			name: string;
-			strict: boolean;
-			schema: Record<string, unknown>;
-		};
+		json_schema: Record<string, unknown>;
 	};
 };
 
@@ -469,11 +465,7 @@ const buildDraftRequest = (context: PlanningContext): DraftRequest => {
 		temperature: 0.2,
 		response_format: {
 			type: "json_schema",
-			json_schema: {
-				name: "zero_trust_pilot_draft",
-				strict: true,
-				schema: DRAFT_JSON_SCHEMA,
-			},
+			json_schema: DRAFT_JSON_SCHEMA,
 		},
 	};
 };
