@@ -22,6 +22,31 @@ interface NodePosition {
 	y: number;
 }
 
+const sectionLabelClassName =
+	"text-[10px] font-semibold uppercase tracking-wide text-neutral-500 dark:text-neutral-400";
+
+function DraftList({ label, items }: { label: string; items: string[] }) {
+	if (items.length === 0) {
+		return null;
+	}
+
+	return (
+		<div className="flex flex-col gap-0.5">
+			<span className={sectionLabelClassName}>{label}</span>
+			<ul className="flex flex-col gap-0.5">
+				{items.map((item, index) => (
+					<li
+						key={`${label}-${index}`}
+						className="text-xs text-neutral-600 dark:text-neutral-400"
+					>
+						• {item}
+					</li>
+				))}
+			</ul>
+		</div>
+	);
+}
+
 export function WorkflowDiagram({
 	steps,
 	stepStatuses,
@@ -160,37 +185,105 @@ export function WorkflowDiagram({
 
 					{draft ? (
 						<>
-							<div className="flex max-h-[45vh] flex-col gap-3 overflow-y-auto pr-1">
+							<div className="flex max-h-[60vh] flex-col gap-4 overflow-y-auto pr-1">
 								<p className="text-sm text-neutral-900 dark:text-neutral-100">
 									{draft.summary}
 								</p>
 
-								<div className="flex flex-col gap-1.5">
-									<span className="text-xs font-semibold uppercase tracking-wide text-neutral-500 dark:text-neutral-400">
-										Proposed phases
+								<div className="flex flex-col gap-1">
+									<span className={sectionLabelClassName}>
+										Supplied facts
 									</span>
-									<ol className="flex flex-col gap-1.5">
-										{draft.phases.map((phase, index) => (
-											<li
-												key={`${phase.title}-${index}`}
-												className="text-xs text-neutral-700 dark:text-neutral-300"
-											>
-												<span className="font-medium text-neutral-900 dark:text-neutral-100">
-													{index + 1}. {phase.title}
-												</span>
-												<span className="block text-neutral-600 dark:text-neutral-400">
-													{phase.detail}
-												</span>
-											</li>
-										))}
-									</ol>
+									<ul className="flex flex-col gap-0.5 text-xs text-neutral-600 dark:text-neutral-400">
+										<li>
+											Organization:{" "}
+											{draft.suppliedFacts.orgName ?? "not supplied"}
+										</li>
+										<li>
+											Team size:{" "}
+											{draft.suppliedFacts.teamSize ?? "not supplied"}
+										</li>
+										<li>
+											Applications:{" "}
+											{draft.suppliedFacts.apps?.join(", ") ?? "not supplied"}
+										</li>
+										<li>
+											Risk tolerance:{" "}
+											{draft.suppliedFacts.riskTolerance ?? "not supplied"}
+										</li>
+									</ul>
 								</div>
 
-								<div className="flex flex-col gap-1.5">
-									<span className="text-xs font-semibold uppercase tracking-wide text-neutral-500 dark:text-neutral-400">
+								<div className="flex flex-col gap-2">
+									<span className={sectionLabelClassName}>
+										Proposed phases
+									</span>
+									{draft.phases.map((phase, index) => (
+										<div
+											key={`${phase.title}-${index}`}
+											className="flex flex-col gap-1.5 rounded-lg bg-black/[0.02] p-2 dark:bg-white/[0.03]"
+										>
+											<span className="text-xs font-semibold text-neutral-900 dark:text-neutral-100">
+												{index + 1}. {phase.title}
+											</span>
+											<span className="text-xs text-neutral-600 dark:text-neutral-400">
+												{phase.goal}
+											</span>
+											<DraftList label="Activities" items={phase.activities} />
+											<DraftList
+												label="Dependencies"
+												items={phase.dependencies}
+											/>
+											<DraftList label="Risks" items={phase.risks} />
+											<DraftList
+												label="Acceptance criteria"
+												items={phase.acceptanceCriteria}
+											/>
+										</div>
+									))}
+								</div>
+
+								{draft.deferred.length > 0 ? (
+									<div className="flex flex-col gap-1">
+										<span className={sectionLabelClassName}>
+											Deferred from production expansion
+										</span>
+										<ul className="flex flex-col gap-0.5 text-xs text-neutral-600 dark:text-neutral-400">
+											{draft.deferred.map((entry) => (
+												<li key={entry.app}>
+													<span className="font-medium text-neutral-800 dark:text-neutral-200">
+														{entry.app}:
+													</span>{" "}
+													{entry.reason}
+												</li>
+											))}
+										</ul>
+									</div>
+								) : null}
+
+								{draft.appStatus.length > 0 ? (
+									<div className="flex flex-col gap-1">
+										<span className={sectionLabelClassName}>
+											Production expansion status
+										</span>
+										<ul className="flex flex-col gap-0.5 text-xs text-neutral-600 dark:text-neutral-400">
+											{draft.appStatus.map((entry) => (
+												<li key={entry.app}>
+													<span className="font-medium text-neutral-800 dark:text-neutral-200">
+														{entry.app}:
+													</span>{" "}
+													{entry.productionExpansion} — {entry.basis}
+												</li>
+											))}
+										</ul>
+									</div>
+								) : null}
+
+								<div className="flex flex-col gap-1">
+									<span className={sectionLabelClassName}>
 										Not established
 									</span>
-									<ul className="flex flex-col gap-1">
+									<ul className="flex flex-col gap-0.5">
 										{draft.gaps.map((gap) => (
 											<li
 												key={gap.fact}
@@ -200,6 +293,20 @@ export function WorkflowDiagram({
 													{gap.label}:
 												</span>{" "}
 												{gap.note}
+											</li>
+										))}
+									</ul>
+								</div>
+
+								<div className="flex flex-col gap-1">
+									<span className={sectionLabelClassName}>Constraints</span>
+									<ul className="flex flex-col gap-0.5">
+										{draft.constraints.map((constraint, index) => (
+											<li
+												key={`constraint-${index}`}
+												className="text-xs text-neutral-600 dark:text-neutral-400"
+											>
+												• {constraint}
 											</li>
 										))}
 									</ul>
