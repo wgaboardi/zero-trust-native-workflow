@@ -24,6 +24,19 @@ type StoredApplicationGap = {
 	reported: Array<{ fact: string; label: string; value: string }>;
 };
 
+type StoredApplicationProfile = {
+	name: string;
+	pilotUserGroups: StoredReportedField;
+	authenticationMethods: StoredReportedField;
+	ssoSupport: StoredReportedField;
+	proposedAccessMethod: StoredReportedField;
+	compatibility: StoredReportedField;
+	networkAccessPaths: StoredReportedField;
+	networkRestrictions: StoredReportedField;
+	owner: StoredReportedField;
+};
+
+
 type StoredDraft = {
 	suppliedFacts: {
 		orgName: string | null;
@@ -31,10 +44,7 @@ type StoredDraft = {
 		apps: string[] | null;
 		riskTolerance: "low" | "medium" | "high" | null;
 		shared?: Record<string, StoredReportedField>;
-		applicationProfiles?: Array<{
-			name: string;
-			fields: Record<string, StoredReportedField>;
-		}>;
+		applicationProfiles?: StoredApplicationProfile[];
 	};
 	gapAssessment?: {
 		unknown: StoredGapEntry[];

@@ -706,7 +706,7 @@ const buildChatRequest = (
 		max_tokens: CHAT_MAX_TOKENS,
 		temperature: 0.3,
 		response_format: {
-			type: "json_schema",
+			type: "json_schema" as const,
 			json_schema: CHAT_JSON_SCHEMA,
 		},
 	};
