@@ -129,11 +129,153 @@ interface ApplicationCardState {
 
 const emptyField = (): FieldState => ({ value: "", unconfirmed: false });
 
+/**
+ * The form encodes the tri-state as (value, unconfirmed):
+ * - unknown      -> blank value, omitted from the request, reported as unknown
+ * - reported     -> filled value, unconfirmed false
+ * - unconfirmed  -> filled value, unconfirmed true
+ */
+const reportedField = (value: string): FieldState => ({
+	value,
+	unconfirmed: false,
+});
+
+const unconfirmedField = (value: string): FieldState => ({
+	value,
+	unconfirmed: true,
+});
+
 const createCard = (): ApplicationCardState => ({
 	id: crypto.randomUUID(),
 	name: "",
 	fields: Object.fromEntries(PROFILE_FIELDS.map((field) => [field.key, emptyField()])),
 });
+
+interface SampleApplication {
+	name: string;
+	fields: Record<string, FieldState>;
+}
+
+interface SampleScenario {
+	orgName: string;
+	teamSize: string;
+	riskTolerance: "low" | "medium" | "high";
+	shared: Record<string, FieldState>;
+	applications: SampleApplication[];
+}
+
+/**
+ * Fictional demonstration data. Every value here is invented for the demo; the
+ * names, organizations, and people are not real. Loading it only fills the form:
+ * it never starts a Workflow, sends a chat message, calls Workers AI, or records
+ * an approval.
+ *
+ * Unknown facts are left blank rather than guessed. In particular, no SSO
+ * support is not treated as incompatibility: Legacy Reporting has
+ * `ssoSupport: "none"` and `compatibility` unknown.
+ */
+const SAMPLE_SCENARIO: SampleScenario = {
+	orgName: "Northbridge Demo Organization",
+	teamSize: "30",
+	riskTolerance: "low",
+	shared: {
+		objective: reportedField(
+			"Evaluate a phased Zero Trust pilot for three applications using synthetic data and isolated test environments.",
+		),
+		scope: reportedField(
+			"Employee Portal: 15 HR volunteers. Finance Operations: 10 Finance volunteers. Legacy Reporting: 5 IT analysts. Staging only.",
+		),
+		identityProvider: unconfirmedField(
+			"Example corporate IdP; application federation compatibility requires validation.",
+		),
+		mfaCoverage: reportedField("partial"),
+		deviceComplianceCoverage: reportedField("partial"),
+		isolatedTestEnvironment: reportedField("available"),
+		syntheticIdentitiesAndData: reportedField("available"),
+		proposedTimeline: unconfirmedField(
+			"Proposed six-week pilot covering discovery, setup, testing, validation, and findings handover. Dates require approval.",
+		),
+		successCriteria: reportedField(
+			"Evidence shows permitted access allowed, prohibited access denied, reviewable policy logs, and documented gaps and rollback results.",
+		),
+		constraints: reportedField(
+			"Fictional data only. No production changes. No real customer records. Expansion requires verified prerequisites and separate authorization.",
+		),
+	},
+	applications: [
+		{
+			name: "Employee Portal",
+			fields: {
+				pilotUserGroups: reportedField(
+					"15 HR volunteers using managed test devices.",
+				),
+				authenticationMethods: reportedField(
+					"Staging login through the example IdP using OIDC.",
+				),
+				ssoSupport: reportedField("sso"),
+				proposedAccessMethod: reportedField("sso"),
+				compatibility: unconfirmedField("compatible"),
+				networkAccessPaths: reportedField(
+					"HTTPS to an isolated staging endpoint through the proposed access gateway.",
+				),
+				networkRestrictions: reportedField(
+					"Approved pilot identities and managed test devices only; block direct backend access.",
+				),
+				owner: reportedField("Emma Carter — HR Applications Lead (fictional)."),
+			},
+		},
+		{
+			name: "Finance Operations",
+			fields: {
+				pilotUserGroups: reportedField(
+					"10 Finance volunteers with separate requester and approver test roles.",
+				),
+				authenticationMethods: reportedField(
+					"Local staging accounts; SAML integration is proposed but not validated.",
+				),
+				// Unknown: no SSO support reported for this application.
+				ssoSupport: emptyField(),
+				proposedAccessMethod: reportedField("sso"),
+				// Unknown: compatibility not reported.
+				compatibility: emptyField(),
+				networkAccessPaths: reportedField(
+					"Private HTTPS staging application, currently reached through a test VPN.",
+				),
+				networkRestrictions: reportedField(
+					"Finance pilot group only; enforce role separation and deny non-pilot identities.",
+				),
+				owner: reportedField(
+					"Daniel Brooks — Finance Systems Lead (fictional).",
+				),
+			},
+		},
+		{
+			name: "Legacy Reporting",
+			fields: {
+				pilotUserGroups: reportedField(
+					"5 IT reporting analysts using synthetic read-only reports.",
+				),
+				authenticationMethods: reportedField(
+					"Local application accounts; no native SAML or OIDC integration reported.",
+				),
+				ssoSupport: reportedField("none"),
+				// "Access proxy" is an existing option in ACCESS_METHOD_OPTIONS.
+				proposedAccessMethod: reportedField("proxy"),
+				// Unknown: no SSO does not imply incompatibility.
+				compatibility: emptyField(),
+				networkAccessPaths: reportedField(
+					"Private HTTPS test instance reachable only from the isolated test network.",
+				),
+				networkRestrictions: reportedField(
+					"IT analyst pilot group only; read-only test accounts; no production connectivity.",
+				),
+				owner: reportedField(
+					"Sofia Bennett — Reporting Platforms Lead (fictional).",
+				),
+			},
+		},
+	],
+};
 
 interface FieldControlProps {
 	label: string;
@@ -303,6 +445,69 @@ function App() {
 				updateSharedField(update.field, next);
 			}
 		}
+	};
+
+	// An analysis is active from the moment Start is pressed until the Workflow
+	// reports every step complete, which includes the approval gate.
+	const isAnalysisActive =
+		isStarting || workflowState.workflowStatus === "running";
+
+	// True when the form holds anything the user typed or loaded, so replacing it
+	// needs confirmation. Blank fields are unknown, not user data.
+	const hasUserData =
+		orgName.trim() !== "" ||
+		teamSize.trim() !== "" ||
+		riskTolerance !== "" ||
+		Object.values(shared).some((entry) => entry.value.trim() !== "") ||
+		applications.some(
+			(card) =>
+				card.name.trim() !== "" ||
+				Object.values(card.fields).some(
+					(entry) => entry.value.trim() !== "",
+				),
+		);
+
+	/**
+	 * Fills the form with the fictional sample scenario. This is a local state
+	 * change only: no request is sent, no Workflow is started, no chat message is
+	 * posted, no AI call is made, and no approval is recorded.
+	 */
+	const loadSampleData = () => {
+		if (hasUserData) {
+			const confirmed = window.confirm(
+				"Replace the data currently in the form with the fictional sample scenario? This cannot be undone.",
+			);
+			if (!confirmed) {
+				return;
+			}
+		}
+
+		// Copies, not the shared constant, so editing a field cannot mutate the
+		// sample scenario for the next load.
+		const nextShared: Record<string, FieldState> = {};
+		for (const [key, entry] of Object.entries(SAMPLE_SCENARIO.shared)) {
+			nextShared[key] = { ...entry };
+		}
+
+		setOrgName(SAMPLE_SCENARIO.orgName);
+		setTeamSize(SAMPLE_SCENARIO.teamSize);
+		setRiskTolerance(SAMPLE_SCENARIO.riskTolerance);
+		setShared(nextShared);
+		setApplications(
+			SAMPLE_SCENARIO.applications.map((application) => {
+				const fields: Record<string, FieldState> = {};
+				for (const field of PROFILE_FIELDS) {
+					const entry = application.fields[field.key];
+					fields[field.key] = entry ? { ...entry } : emptyField();
+				}
+				return {
+					id: crypto.randomUUID(),
+					name: application.name,
+					fields,
+				};
+			}),
+		);
+		setFormError(null);
 	};
 
 	const buildSnapshot = () => {
@@ -497,14 +702,35 @@ function App() {
 			{/* Planning context - optional inputs sent to the Workflow */}
 			<section className="px-6 pb-4 relative z-10 print:hidden">
 				<div className="mx-auto max-w-3xl backdrop-blur-xl bg-white/60 dark:bg-neutral-900/60 ring-1 ring-black/5 dark:ring-white/10 rounded-xl p-4 flex flex-col gap-3">
-					<div className="flex flex-col gap-0.5">
-						<h2 className="text-sm font-medium text-neutral-900 dark:text-neutral-100">
-							Planning context
-						</h2>
-						<p className="text-xs text-neutral-500 dark:text-neutral-400">
-							All fields are optional. Blank fields are omitted from the
-							request and reported as unknowns by the workflow.
-						</p>
+					<div className="flex flex-wrap items-start justify-between gap-2">
+						<div className="flex flex-col gap-0.5">
+							<h2 className="text-sm font-medium text-neutral-900 dark:text-neutral-100">
+								Planning context
+							</h2>
+							<p className="text-xs text-neutral-500 dark:text-neutral-400">
+								All fields are optional. Blank fields are omitted from the
+								request and reported as unknowns by the workflow.
+							</p>
+						</div>
+
+						<div className="flex flex-col items-end gap-0.5">
+							<button
+								type="button"
+								onClick={loadSampleData}
+								disabled={isAnalysisActive}
+								title={
+									isAnalysisActive
+										? "Sample data cannot be loaded while an analysis is running."
+										: "Fill the form with fictional demonstration data"
+								}
+								className="rounded-lg px-3 py-1.5 text-xs font-medium text-neutral-700 ring-1 ring-black/10 hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-50 dark:text-neutral-300 dark:ring-white/10 dark:hover:bg-white/5"
+							>
+								Load sample data
+							</button>
+							<span className="text-[11px] text-neutral-500 dark:text-neutral-400">
+								Fictional demonstration data
+							</span>
+						</div>
 					</div>
 
 					<div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

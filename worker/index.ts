@@ -712,19 +712,87 @@ const buildChatRequest = (
 	};
 };
 
+/**
+ * Models sometimes wrap JSON in a fenced block even in JSON mode.
+ */
+const stripCodeFence = (text: string): string => {
+	const fenced = text.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+	return fenced ? fenced[1].trim() : text;
+};
+
 const readChatOutput = (response: unknown): unknown => {
 	if (!isRecord(response)) {
 		return null;
 	}
 	const raw = response.response;
 	if (typeof raw === "string") {
+		const text = raw.trim();
 		try {
-			return JSON.parse(raw);
+			return JSON.parse(stripCodeFence(text));
 		} catch {
-			return null;
+			// Not JSON: the model answered in prose. Keep the text as the reply
+			// instead of discarding a usable answer.
+			return text.length > 0 ? { reply: text } : null;
 		}
 	}
 	return raw ?? null;
+};
+
+/**
+ * The schema asks for `reply`, but a model that ignores it may use another
+ * common key, return the answer as an array of lines (for example when asked
+ * for a list), or nest the text one level down. Accept all of those before
+ * falling back, so a usable answer is not thrown away.
+ */
+const CHAT_TEXT_KEYS = [
+	"reply",
+	"response",
+	"message",
+	"text",
+	"answer",
+	"content",
+] as const;
+
+const MAX_CHAT_REPLY_LENGTH = 600;
+const MAX_CHAT_REPLY_DEPTH = 3;
+
+const readChatTextValue = (value: unknown, depth = 0): string | null => {
+	if (depth > MAX_CHAT_REPLY_DEPTH) {
+		return null;
+	}
+	if (typeof value === "string") {
+		const text = value.trim();
+		return text.length > 0 ? text : null;
+	}
+	if (Array.isArray(value)) {
+		const parts: string[] = [];
+		for (const item of value) {
+			const part = readChatTextValue(item, depth + 1);
+			if (part !== null) {
+				parts.push(part);
+			}
+		}
+		return parts.length > 0 ? parts.join("\n") : null;
+	}
+	if (isRecord(value)) {
+		for (const key of CHAT_TEXT_KEYS) {
+			const part = readChatTextValue(value[key], depth + 1);
+			if (part !== null) {
+				return part;
+			}
+		}
+	}
+	return null;
+};
+
+const readChatText = (raw: Record<string, unknown>): string | null => {
+	for (const key of CHAT_TEXT_KEYS) {
+		const text = readChatTextValue(raw[key]);
+		if (text !== null) {
+			return text.slice(0, MAX_CHAT_REPLY_LENGTH);
+		}
+	}
+	return null;
 };
 
 const readChatResult = (
@@ -734,10 +802,7 @@ const readChatResult = (
 		return { reply: "The assistant returned an unreadable response.", updates: [] };
 	}
 
-	const reply =
-		typeof raw.reply === "string" && raw.reply.trim().length > 0
-			? raw.reply.trim().slice(0, 600)
-			: "No reply was produced.";
+	const reply = readChatText(raw) ?? "No reply was produced.";
 
 	const updates: ChatUpdate[] = [];
 	if (Array.isArray(raw.updates)) {
