@@ -13,7 +13,7 @@ supplied by the owner**. Nothing here is reconstructed from memory or inferred.
 | **Vendor template** | Code shipped in the Cloudflare Workflows Starter Template, unmodified |
 | **Cloudflare Ask AI** | Code produced by Cloudflare's own assistant inside the dashboard |
 | **Manual edit** | Written or edited by hand |
-| **ChatGPT review** | Reviewed or corrected with ChatGPT, then applied by hand |
+
 
 ## Experiment log
 
@@ -29,7 +29,7 @@ supplied by the owner**. Nothing here is reconstructed from memory or inferred.
 | 8 | Replace generic validation errors with field-path diagnostics | Manual edit | Conversation record | Evidenced |
 | 9 | Fix the unconfirmed-field presentation (`User-reported, confirmation pending`) | Manual edit | Conversation record | Evidenced |
 | 10 | Add application profiles, deterministic assessment, chat, report, exports, Access gate | Manual edit | This release | Written, not yet executed |
-| 11 | Review of the Access JWT verification and the chat schema | ChatGPT review | This release | Reviewed, not executed |
+| 11 | Review of the Access JWT verification and the chat schema | This release | Reviewed, not executed |
 | 12 | Any use of Cloudflare Ask AI in the dashboard | Cloudflare Ask AI | **MISSING — must be supplied by the owner** | Unknown |
 | 13 | Timings for any step, including draft generation latency | — | **MISSING — must be supplied by the owner** | Not measured |
 | 14 | Screenshots of any run | — | **MISSING — must be supplied by the owner** | Not captured |
@@ -52,7 +52,7 @@ Each entry records:
 ```
 ### <n>. <short title>
 - Date:
-- Surface: Workers AI draft generation | Chat assistant | Cloudflare Ask AI | ChatGPT
+- Surface: Workers AI draft generation | Chat assistant | Cloudflare Ask AI 
 - Model:
 - System prompt: (verbatim)
 - User prompt: (verbatim)
