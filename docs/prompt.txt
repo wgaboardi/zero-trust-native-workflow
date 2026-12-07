@@ -3,7 +3,7 @@ Dear Reader
 PURPOSE
 
 The focus of this project was to combine the use of AI tools for the conception, construction, and delivery of a product within a shortened timeframe, based on the identified needs.
-The prompt below was developed with the aid of AI, following the gathering of requirements for a POC (Proof of Concept):
+The prompt below was developed with the aid of AI to provide as many instructions as possible and get the best out of what the Cloudflare ASK AI tool could offer us.
 
 Create a demonstration application that helps users prepare a fictional, phased Zero Trust pilot plan.
 Users must be able to supply planning context, discuss it through a chat assistant, generate a structured draft, review it, and explicitly approve or reject that specific draft.
